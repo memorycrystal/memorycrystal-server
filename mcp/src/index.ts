@@ -1,0 +1,979 @@
+#!/usr/bin/env node
+import express, { type Request } from "express";
+import { pathToFileURL } from "node:url";
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import { MCP_TOOLS, toolInputSchema, trimRememberResponse } from "./contract/toolContract.js";
+import { ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
+import { toTextResult } from "./result.js";
+import { mergeHealthServerBuild } from "./buildInfo.js";
+import { buildPreflightRecallRequest } from "./preflight-request-body.js";
+import { buildWriteRequestBody } from "./write-request-body.js";
+import { CODE_MODE_CATALOGUE } from "./contract/codeModeCatalogue.generated.js";
+import {
+  createHybridTools,
+  hostCallRequest,
+  HYBRID_CLASSIC_TOOLS,
+  inHostCall,
+  HYBRID_TOOLS,
+  resolveToolMode,
+  structuredToolResult,
+  type ToolMode,
+} from "./codemode/hybrid.js";
+
+type ApiRequestOptions = {
+  method?: "GET" | "POST" | "PATCH";
+  path: string;
+  apiKey?: string;
+  body?: unknown;
+  /** Hybrid admission only; host calls take theirs from hostCallRequest. */
+  signal?: AbortSignal;
+};
+
+const DEFAULT_API_URL: string | undefined = undefined;
+const DEFAULT_PORT = 3100;
+
+// Default number of memories to surface when the caller omits `limit`. Bumped
+// 10 -> 12 per the fleet-wide defaults (operator-validated 12x800 in
+// production); the hard ceiling (max 20 in the schema) is unchanged.
+const DEFAULT_RECALL_LIMIT = 12;
+
+function toolErrorResult(message: string) {
+  return { isError: true, content: [{ type: "text" as const, text: message }] };
+}
+
+/**
+ * Resolve the agentId to forward to the backend for scoped KB visibility.
+ * Order: explicit arg -> env override (MEMORY_CRYSTAL_AGENT_ID / CRYSTAL_AGENT_ID)
+ * -> derived from the channel prefix (before the first `:`) -> undefined.
+ * Peer-scoped callers pass only a channel like `"peerCoach:<peerId>"`; deriving
+ * the agentId here lets them still hit agent-scoped KBs. The backend has a guard
+ * so omission still works.
+ */
+function resolveAgentId(explicit?: string, channel?: string): string | undefined {
+  const trimmedExplicit = explicit?.trim();
+  if (trimmedExplicit) return trimmedExplicit;
+
+  const envAgentId =
+    process.env.MEMORY_CRYSTAL_AGENT_ID?.trim() || process.env.CRYSTAL_AGENT_ID?.trim();
+  if (envAgentId) return envAgentId;
+
+  const prefix = channel?.trim().split(":", 1)[0]?.trim();
+  return prefix ? prefix : undefined;
+}
+
+function getApiBaseUrl(): string {
+  const url = process.env.MEMORY_CRYSTAL_API_URL || DEFAULT_API_URL;
+  if (!url) {
+    throw new Error("MEMORY_CRYSTAL_API_URL environment variable is required");
+  }
+  return url.replace(/\/+$/, "");
+}
+
+function getApiKeyFromRequest(req: Request): string | undefined {
+  const authHeader = req.header("authorization") || req.header("Authorization");
+
+  if (authHeader) {
+    const [scheme, token] = authHeader.split(/\s+/, 2);
+    if (scheme?.toLowerCase() === "bearer" && token?.trim()) {
+      return token.trim();
+    }
+  }
+
+  return undefined;
+}
+
+async function callMemoryCrystalApi<T>({ method = "POST", path, apiKey, body, signal }: ApiRequestOptions): Promise<T> {
+  if (!apiKey) {
+    throw new Error(
+      "Missing API key. Send Authorization: Bearer <key>."
+    );
+  }
+
+  const hasBody = method !== "GET";
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      ...(hasBody ? { "Content-Type": "application/json" } : {}),
+    },
+    body: hasBody ? JSON.stringify(body ?? {}) : undefined,
+    // Code Mode host calls may request only their declared route, and are aborted when their
+    // execution ends. Classic calls get no signal.
+    signal: hostCallRequest(method, path) ?? signal,
+  });
+
+  const rawText = await response.text();
+  let payload: unknown = null;
+
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      payload = rawText;
+    }
+  }
+
+  if (!response.ok) {
+    const message =
+      typeof payload === "object" && payload !== null && "error" in payload
+        ? String((payload as { error: unknown }).error)
+        : `${response.status} ${response.statusText}`;
+    throw new Error(`Memory Crystal API error (${response.status}): ${message}`);
+  }
+
+  return payload as T;
+}
+
+function normalizeKnowledgeBaseAgentIds(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  return Array.from(new Set(values
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.trim())
+    .filter(Boolean)));
+}
+
+function withQuery(path: string, params: Record<string, string | number | boolean | undefined>) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+/**
+ * A recall-family backend response. In an execute host call (ILL-1649) a response without a memories
+ * list is an error, not an empty result, so whyDidWe cannot fall back on it. Classic calls are unchanged.
+ */
+function recallResponse(raw: unknown): unknown {
+  if (inHostCall() && !Array.isArray((raw as { memories?: unknown } | null)?.memories)) {
+    throw new Error("Memory Crystal returned an unexpected recall response.");
+  }
+  return raw;
+}
+
+export function createServer(req: Request, toolMode: ToolMode = resolveToolMode()): McpServer {
+  const apiKey = getApiKeyFromRequest(req);
+
+  const server = new McpServer(
+    {
+      name: "memory-crystal-streamable-http",
+      version: "0.10.2",
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+      instructions:
+        "Use these tools to search, save, checkpoint, and inspect Memory Crystal data through the hosted API.",
+    }
+  );
+
+  // Hybrid only: keep every registration so a tool can be hidden by name and its handler still called.
+  const registered = new Map<string, RegisteredTool>();
+  if (toolMode === "hybrid") {
+    const register = server.registerTool.bind(server) as (...args: unknown[]) => RegisteredTool;
+    server.registerTool = ((...args: unknown[]) => {
+      const tool = register(...args);
+      registered.set(args[0] as string, tool);
+      return tool;
+    }) as typeof server.registerTool;
+  }
+
+  // 1. crystal_recall — Semantic search over memories
+  server.registerTool(
+    "crystal_recall",
+    {
+      title: MCP_TOOLS.crystal_recall.title,
+      description: MCP_TOOLS.crystal_recall.description,
+      inputSchema: MCP_TOOLS.crystal_recall.input,
+    },
+    async ({
+      query, mode, stores, categories, tags, limit, includeArchived, channel, sessionKey,
+      agentId, agentPool, projectId, repoSlug, scopeToSession, messageLimit, turnId, excludeRecentMessagesMs,
+    }) => {
+      const raw = recallResponse(await callMemoryCrystalApi({
+        path: "/api/mcp/recall",
+        apiKey,
+        body: {
+          query, mode, stores, categories, tags, limit: limit ?? DEFAULT_RECALL_LIMIT,
+          includeArchived, channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId,
+          agentPool: agentPool ?? "layer",
+          repoSlug, scopeToSession, messageLimit, turnId, excludeRecentMessagesMs,
+        },
+      }));
+      return toTextResult(trimRecallResponse(raw));
+    }
+  );
+
+  // 2. crystal_remember — Save a memory
+  server.registerTool(
+    "crystal_remember",
+    {
+      title: MCP_TOOLS.crystal_remember.title,
+      description: MCP_TOOLS.crystal_remember.description,
+      inputSchema: MCP_TOOLS.crystal_remember.input,
+    },
+    async ({ title, content, store, category, tags, confidence, valence, arousal, channel, agentId, projectId, repoSlug }) => {
+      const result = await callMemoryCrystalApi({
+        path: "/api/mcp/capture",
+        apiKey,
+        body: { title, content, store, category, tags, confidence, valence, arousal, channel, agentId, projectId, repoSlug },
+      });
+      return toTextResult(trimRememberResponse(result));
+    }
+  );
+
+  // 3. crystal_update — Update a memory in place
+  server.registerTool(
+    "crystal_update",
+    {
+      title: MCP_TOOLS.crystal_update.title,
+      description: MCP_TOOLS.crystal_update.description,
+      inputSchema: MCP_TOOLS.crystal_update.input,
+    },
+    async (args) => {
+      // ILL-319: forward the same scope and resolved agentId as crystal_recall.
+      // ILL-360: allowRedactedContent is forwarded only when true.
+      const result = await callMemoryCrystalApi({
+        path: "/api/mcp/update",
+        apiKey,
+        body: { ...buildWriteRequestBody(args), agentId: resolveAgentId(args.agentId, args.scopeChannel ?? args.channel) },
+      });
+      return toTextResult(result);
+    }
+  );
+
+  // Registered under the correct spelling only. A "crystal_supercede" alias used
+  // to be advertised alongside it, which burned a second tool slot for a
+  // misspelling; POST /api/mcp/supercede still exists server-side so any client
+  // pinned to the old wire path keeps working.
+  {
+    server.registerTool(
+      "crystal_supersede",
+      {
+      title: MCP_TOOLS.crystal_supersede.title,
+      description: MCP_TOOLS.crystal_supersede.description,
+      inputSchema: MCP_TOOLS.crystal_supersede.input,
+    },
+      async (args) => {
+        // ILL-319: forward the same scope and resolved agentId as crystal_recall.
+        // ILL-360: allowRedactedContent is forwarded only when true.
+        const result = await callMemoryCrystalApi({
+          path: "/api/mcp/supersede",
+          apiKey,
+          body: { ...buildWriteRequestBody(args), agentId: resolveAgentId(args.agentId, args.scopeChannel ?? args.channel) },
+        });
+        return toTextResult(result);
+      }
+    );
+  }
+
+  // 4. crystal_recent — Get recent messages
+  server.registerTool(
+    "crystal_recent",
+    {
+      title: MCP_TOOLS.crystal_recent.title,
+      description: MCP_TOOLS.crystal_recent.description,
+      inputSchema: MCP_TOOLS.crystal_recent.input,
+    },
+    async ({ limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, order }) => {
+      const raw = await callMemoryCrystalApi<any>({
+        path: "/api/mcp/recent-messages",
+        apiKey,
+        body: { limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, order },
+      });
+      return toTextResult({
+        messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+      });
+    }
+  );
+
+  // 5. crystal_search_messages — Search conversation logs
+  server.registerTool(
+    "crystal_search_messages",
+    {
+      title: MCP_TOOLS.crystal_search_messages.title,
+      description: MCP_TOOLS.crystal_search_messages.description,
+      inputSchema: MCP_TOOLS.crystal_search_messages.input,
+    },
+    async ({ query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset }) => {
+      const raw = await callMemoryCrystalApi<any>({
+        path: "/api/mcp/search-messages",
+        apiKey,
+        body: { query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset },
+      });
+      return toTextResult({
+        messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+      });
+    }
+  );
+
+  // 6. crystal_what_do_i_know — Topic summary (recall-based)
+  server.registerTool(
+    "crystal_what_do_i_know",
+    {
+      title: MCP_TOOLS.crystal_what_do_i_know.title,
+      description: MCP_TOOLS.crystal_what_do_i_know.description,
+      inputSchema: MCP_TOOLS.crystal_what_do_i_know.input,
+    },
+    async ({ topic, limit, stores, tags, channel, sessionKey, agentId, projectId, repoSlug }) => {
+      const raw = recallResponse(await callMemoryCrystalApi({
+        path: "/api/mcp/recall",
+        apiKey,
+        body: { query: topic, limit, stores, tags, channel, sessionKey, agentId, projectId, repoSlug },
+      }));
+      return toTextResult(trimRecallResponse(raw, 500));
+    }
+  );
+
+  // 7. crystal_why_did_we — Decision archaeology (recall-based)
+  server.registerTool(
+    "crystal_why_did_we",
+    {
+      title: MCP_TOOLS.crystal_why_did_we.title,
+      description: MCP_TOOLS.crystal_why_did_we.description,
+      inputSchema: MCP_TOOLS.crystal_why_did_we.input,
+    },
+    async ({ decision, limit, channel, sessionKey, agentId, projectId, repoSlug }) => {
+      const raw = recallResponse(await callMemoryCrystalApi({
+        path: "/api/mcp/recall",
+        apiKey,
+        body: {
+          query: decision,
+          categories: ["decision"],
+          limit: limit ?? 8,
+          mode: "decision",
+          channel,
+          sessionKey,
+          agentId,
+          projectId,
+          repoSlug,
+        },
+      }));
+      const memories = Array.isArray((raw as any)?.memories) ? (raw as any).memories : [];
+      if (memories.length > 0) {
+        return toTextResult(trimRecallResponse(raw, 500));
+      }
+      const fallback = recallResponse(await callMemoryCrystalApi({
+        path: "/api/mcp/recall",
+        apiKey,
+        body: {
+          query: decision,
+          limit: Math.min(limit ?? 8, 5),
+          mode: "general",
+          channel,
+          sessionKey,
+          agentId,
+          projectId,
+          repoSlug,
+        },
+      }));
+      const fallbackMemories = trimRecallResponse(fallback, 500).memories ?? [];
+      return toTextResult({
+        decision,
+        reasoning: "No decision memories matched; related non-decision context is returned separately.",
+        relatedMemories: [],
+        // The declaration promises at most 5; execute enforces it, and classic output is unchanged.
+        fallbackMemories: inHostCall() ? fallbackMemories.slice(0, 5) : fallbackMemories,
+      });
+    }
+  );
+
+  // 8. crystal_forget — Archive a memory
+  server.registerTool(
+    "crystal_forget",
+    {
+      title: MCP_TOOLS.crystal_forget.title,
+      description: MCP_TOOLS.crystal_forget.description,
+      inputSchema: MCP_TOOLS.crystal_forget.input,
+    },
+    async ({ memoryId, permanent, reason, channel, agentId }) => {
+      // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
+      const result = await callMemoryCrystalApi({
+        path: "/api/mcp/forget",
+        apiKey,
+        body: { memoryId, permanent, reason, channel, agentId: resolveAgentId(agentId, channel) },
+      });
+      return toTextResult(result);
+    }
+  );
+
+  // 12. crystal_stats — Get stats
+  server.registerTool(
+    "crystal_stats",
+    {
+      title: MCP_TOOLS.crystal_stats.title,
+      description: MCP_TOOLS.crystal_stats.description,
+      inputSchema: MCP_TOOLS.crystal_stats.input,
+    },
+    async ({ channel }) => {
+      const result = await callMemoryCrystalApi({
+        method: "GET",
+        path: withQuery("/api/mcp/stats", { channel }),
+        apiKey,
+      });
+      return toTextResult(result);
+    }
+  );
+
+  // 13. crystal_checkpoint — Create checkpoint
+  server.registerTool(
+    "crystal_checkpoint",
+    {
+      title: MCP_TOOLS.crystal_checkpoint.title,
+      description: MCP_TOOLS.crystal_checkpoint.description,
+      inputSchema: MCP_TOOLS.crystal_checkpoint.input,
+    },
+    async ({ mode, label, description, memoryIds, sessionId, sessionKey, semanticSummary, tags, limit, createdBy, channel }) => {
+      const result = await callMemoryCrystalApi({
+        path: "/api/mcp/checkpoint",
+        apiKey,
+        body: { mode, label, description, channel, sessionKey, memoryIds, sessionId, semanticSummary, tags, limit, createdBy },
+      });
+      return toTextResult(result);
+    }
+  );
+
+  // 14. crystal_wake — Get wake briefing
+  server.registerTool(
+    "crystal_wake",
+    {
+      title: MCP_TOOLS.crystal_wake.title,
+      description: MCP_TOOLS.crystal_wake.description,
+      inputSchema: MCP_TOOLS.crystal_wake.input,
+    },
+    async ({ channel, agentId }) => {
+      const raw = await callMemoryCrystalApi<any>({
+        path: "/api/mcp/wake",
+        apiKey,
+        body: { channel, agentId: resolveAgentId(agentId, channel) },
+      });
+      return toTextResult({
+        briefing: redactSecrets(raw.briefing),
+        lastCheckpoint: raw.lastCheckpoint
+          ? { label: raw.lastCheckpoint.label, createdAt: raw.lastCheckpoint.createdAt }
+          : null,
+        recentMemories: (raw.recentMemories ?? []).slice(0, 5).map((m: any) => trimMemory(m, 200)),
+        recentMessages: (raw.recentMessages ?? []).slice(0, 5).map((m: any) => trimMessage(m, 150)),
+      });
+    }
+  );
+
+  // 15. crystal_preflight — Pre-flight check (recall-based)
+  server.registerTool(
+    "crystal_preflight",
+    {
+      title: MCP_TOOLS.crystal_preflight.title,
+      description: MCP_TOOLS.crystal_preflight.description,
+      inputSchema: MCP_TOOLS.crystal_preflight.input,
+    },
+    async ({ action, limit, channel, sessionKey, agentId, projectId, repoSlug }) => {
+      const raw = recallResponse(await callMemoryCrystalApi({
+        path: "/api/mcp/recall",
+        apiKey,
+        body: buildPreflightRecallRequest({
+          action,
+          limit,
+          channel,
+          sessionKey,
+          agentId: resolveAgentId(agentId, channel),
+          projectId,
+          repoSlug,
+        }),
+      }));
+      return toTextResult(trimRecallResponse(raw, 400));
+    }
+  );
+
+  // 16. crystal_trace — Trace memory back to source conversation
+  server.registerTool(
+    "crystal_trace",
+    {
+      title: MCP_TOOLS.crystal_trace.title,
+      description: MCP_TOOLS.crystal_trace.description,
+      inputSchema: MCP_TOOLS.crystal_trace.input,
+    },
+    async ({ memoryId, channel, agentId }) => {
+      try {
+        // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
+        const result = await callMemoryCrystalApi({
+          path: "/api/mcp/trace",
+          apiKey,
+          body: { memoryId, channel, agentId: resolveAgentId(agentId, channel) },
+        });
+        return toTextResult(result);
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  // 16b. crystal_get_memory — Fetch complete memory text after a truncated recall result
+  server.registerTool(
+    "crystal_get_memory",
+    {
+      title: MCP_TOOLS.crystal_get_memory.title,
+      description: MCP_TOOLS.crystal_get_memory.description,
+      inputSchema: MCP_TOOLS.crystal_get_memory.input,
+    },
+    async ({ memoryId, channel, agentId, projectId, repoSlug }) => {
+      try {
+        const result = await callMemoryCrystalApi({
+          path: "/api/mcp/memory",
+          apiKey,
+          body: {
+            memoryId: memoryId.trim(),
+            channel,
+            agentId: resolveAgentId(agentId, channel),
+            projectId,
+            repoSlug,
+          },
+        });
+        return toTextResult(result);
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
+  // 17. crystal_create_knowledge_base — Create KB
+  server.registerTool(
+    "crystal_create_knowledge_base",
+    {
+      title: MCP_TOOLS.crystal_create_knowledge_base.title,
+      description: MCP_TOOLS.crystal_create_knowledge_base.description,
+      inputSchema: MCP_TOOLS.crystal_create_knowledge_base.input,
+    },
+    async ({ name, description, scope, sourceType, sourceRole, agentId, agentIds, channel, peerScopePolicy }) => {
+      const result = await callMemoryCrystalApi({
+        path: "/api/knowledge-bases",
+        apiKey,
+        body: {
+          name,
+          description,
+          scope,
+          sourceType,
+          sourceRole,
+          agentIds: agentIds ?? (agentId ? [agentId] : undefined),
+          channel,
+          peerScopePolicy,
+        },
+      });
+      return toTextResult(result);
+    }
+  );
+
+  // 18. crystal_list_knowledge_bases — List KBs
+  server.registerTool(
+    "crystal_list_knowledge_bases",
+    {
+      title: MCP_TOOLS.crystal_list_knowledge_bases.title,
+      description: MCP_TOOLS.crystal_list_knowledge_bases.description,
+      inputSchema: MCP_TOOLS.crystal_list_knowledge_bases.input,
+    },
+    async ({ includeInactive, scope, agentId, channel }) => {
+      const result = await callMemoryCrystalApi({
+        method: "GET",
+        path: withQuery("/api/knowledge-bases", { includeInactive, scope: scope ?? channel, agentId }),
+        apiKey,
+      });
+      return toTextResult(result);
+    }
+  );
+
+  // The name lookup lists with the same scope and agent the stdio server sends for the same tool, so a name that is
+  // unique for one agent resolves the same way on both servers.
+  async function resolveKnowledgeBaseId(id?: string, name?: string, visibleTo: { scope?: string; agentId?: string } = {}): Promise<string> {
+    if (id) return id;
+    if (!name?.trim()) throw new Error("knowledgeBaseId or knowledgeBaseName is required");
+    const result = await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string }> }>({
+      method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId }), apiKey,
+    });
+    const matches = (result.knowledgeBases ?? []).filter(kb => kb.name.trim().toLowerCase() === name.trim().toLowerCase());
+    if (matches.length > 1) throw new Error("Ambiguous name; use knowledgeBaseId");
+    if (matches.length === 0) throw new Error("Knowledge base not found");
+    return matches[0]._id;
+  }
+
+  server.registerTool("crystal_list_knowledge_base_memories", {
+      title: MCP_TOOLS.crystal_list_knowledge_base_memories.title,
+      description: MCP_TOOLS.crystal_list_knowledge_base_memories.description,
+      inputSchema: MCP_TOOLS.crystal_list_knowledge_base_memories.input,
+    }, async ({ knowledgeBaseId, knowledgeBaseName, limit, cursor }) => {
+      try {
+        const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName);
+        return toTextResult(await callMemoryCrystalApi({ method: "GET", apiKey,
+          path: withQuery(`/api/knowledge-bases/${encodeURIComponent(id)}/memories`, { limit, cursor }) }));
+      } catch (error) {
+        return toolErrorResult(error instanceof Error ? error.message : "Failed to list knowledge base memories");
+      }
+  });
+
+  server.registerTool("crystal_empty_knowledge_base", {
+      title: MCP_TOOLS.crystal_empty_knowledge_base.title,
+      description: MCP_TOOLS.crystal_empty_knowledge_base.description,
+      inputSchema: MCP_TOOLS.crystal_empty_knowledge_base.input,
+      annotations: MCP_TOOLS.crystal_empty_knowledge_base.annotations,
+    }, async ({ knowledgeBaseId, knowledgeBaseName }) => {
+      try {
+        const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName);
+        return toTextResult(await callMemoryCrystalApi({ apiKey, path: `/api/knowledge-bases/${encodeURIComponent(id)}/empty` }));
+      } catch (error) {
+        return toolErrorResult(error instanceof Error ? error.message : "Failed to empty knowledge base");
+      }
+  });
+
+  // 19. crystal_set_knowledge_base_access — Manage KB agent allowlist
+  server.registerTool(
+    "crystal_set_knowledge_base_access",
+    {
+      title: MCP_TOOLS.crystal_set_knowledge_base_access.title,
+      description: MCP_TOOLS.crystal_set_knowledge_base_access.description,
+      inputSchema: MCP_TOOLS.crystal_set_knowledge_base_access.input,
+    },
+    async ({ knowledgeBaseId, knowledgeBaseName, action, agentId, agentIds, channel }) => {
+      if (!knowledgeBaseId && !knowledgeBaseName) {
+        throw new Error("knowledgeBaseId or knowledgeBaseName is required");
+      }
+      if (action === "set" && !Array.isArray(agentIds)) {
+        throw new Error("agentIds is required when action is set");
+      }
+
+      const listed = await callMemoryCrystalApi<{ knowledgeBases?: any[] }>({
+        method: "GET",
+        path: withQuery("/api/knowledge-bases", { includeInactive: true }),
+        apiKey,
+      });
+      const bases = Array.isArray(listed?.knowledgeBases) ? listed.knowledgeBases : [];
+      const matches = knowledgeBaseId
+        ? bases.filter((kb) => String(kb?._id || "") === knowledgeBaseId)
+        : bases.filter((kb) => typeof kb?.name === "string" && kb.name.trim().toLowerCase() === knowledgeBaseName!.trim().toLowerCase());
+      if (matches.length === 0) throw new Error(`Knowledge base not found${knowledgeBaseName ? `: ${knowledgeBaseName}` : ""}`);
+      if (matches.length > 1) throw new Error("Multiple knowledge bases have that name; use knowledgeBaseId");
+      const knowledgeBase = matches[0];
+
+      let nextAgentIds: string[] | null;
+      if (action === "open") {
+        nextAgentIds = null;
+      } else if (action === "set") {
+        nextAgentIds = normalizeKnowledgeBaseAgentIds(agentIds);
+      } else {
+        const targetAgentId = resolveAgentId(agentId, channel);
+        if (!targetAgentId) throw new Error("agentId is required because the current agent identity is unavailable");
+        const currentAgentIds = normalizeKnowledgeBaseAgentIds(knowledgeBase.agentIds);
+        nextAgentIds = action === "add"
+          ? normalizeKnowledgeBaseAgentIds([...currentAgentIds, targetAgentId])
+          : currentAgentIds.filter((value) => value !== targetAgentId);
+      }
+
+      const result = await callMemoryCrystalApi({
+        method: "PATCH",
+        path: `/api/knowledge-bases/${knowledgeBase._id}`,
+        apiKey,
+        body: { agentIds: nextAgentIds },
+      });
+      return toTextResult({ name: knowledgeBase.name, ...(result as object) });
+    }
+  );
+
+  // 20. crystal_query_knowledge_base — Query KB
+  server.registerTool(
+    "crystal_query_knowledge_base",
+    {
+      title: MCP_TOOLS.crystal_query_knowledge_base.title,
+      description: MCP_TOOLS.crystal_query_knowledge_base.description,
+      inputSchema: MCP_TOOLS.crystal_query_knowledge_base.input,
+    },
+    async ({ knowledgeBaseId, knowledgeBaseName, query, limit, agentId, channel }) => {
+      if (!knowledgeBaseId && !knowledgeBaseName) {
+        return toolErrorResult("knowledgeBaseId or knowledgeBaseName is required");
+      }
+      try {
+        const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName, { scope: channel, agentId: resolveAgentId(agentId, channel) });
+        const result = await callMemoryCrystalApi({
+          path: `/api/knowledge-bases/${encodeURIComponent(id)}/query`,
+          apiKey,
+          body: { query, limit, agentId: resolveAgentId(agentId, channel), channel },
+        });
+        return toTextResult(result);
+      } catch (error) {
+        return toolErrorResult(error instanceof Error ? error.message : "Failed to query knowledge base");
+      }
+    }
+  );
+
+  // 21. crystal_import_knowledge — Import KB chunks
+  server.registerTool(
+    "crystal_import_knowledge",
+    {
+      title: MCP_TOOLS.crystal_import_knowledge.title,
+      description: MCP_TOOLS.crystal_import_knowledge.description,
+      inputSchema: MCP_TOOLS.crystal_import_knowledge.input,
+    },
+    // description, sourceType, sourceRole, agentIds and scope are advertised by both servers but only
+    // describe a knowledge base that is created when a name is missing (the stdio server does that);
+    // the hosted server resolves existing knowledge bases only, so the import request carries the chunks alone,
+    // exactly as the stdio server sends it.
+    async ({ knowledgeBaseId, knowledgeBaseName, chunks, scope }) => {
+      try {
+        const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName, { scope });
+        const result = await callMemoryCrystalApi({
+          path: `/api/knowledge-bases/${encodeURIComponent(id)}/import`,
+          apiKey,
+          body: { chunks },
+        });
+        return toTextResult(result);
+      } catch (error) {
+        return toolErrorResult(error instanceof Error ? error.message : "Failed to import knowledge");
+      }
+    }
+  );
+
+  // crystal_health — Authenticated liveness, not an inference/readiness probe.
+  server.registerTool(
+    "crystal_health",
+    {
+      title: MCP_TOOLS.crystal_health.title,
+      description: MCP_TOOLS.crystal_health.description,
+      inputSchema: MCP_TOOLS.crystal_health.input,
+    },
+    async ({ limit }) => {
+      const raw = await callMemoryCrystalApi({
+        path: "/api/mcp/health",
+        apiKey,
+        body: { limit },
+      });
+      const result = mergeHealthServerBuild(raw);
+      return toTextResult(result);
+    }
+  );
+
+  if (toolMode === "hybrid") registerHybridTools(server, registered, apiKey);
+  const listed = toolMode === "hybrid"
+    ? [...HYBRID_CLASSIC_TOOLS.map((name) => MCP_TOOLS[name]), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
+    : Object.values(MCP_TOOLS);
+
+  server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: listed.map((tool) => ({
+      name: tool.name,
+      title: tool.title,
+      description: tool.description,
+      inputSchema: toolInputSchema(tool.input),
+      execution: { taskSupport: "forbidden" as const },
+      ...(tool.annotations ? { annotations: tool.annotations } : {}),
+    })),
+  }));
+
+  return server;
+}
+
+/**
+ * Hybrid mode: remove every classic tool but crystal_recall and crystal_remember, so a hidden
+ * name is an unknown tool, and add search and execute. execute first verifies the caller's API key
+ * with the authenticated health route, then calls the removed handlers with that key after the
+ * shared runner checks the method and its arguments. Each offered handler's structuredContent is
+ * the shape its catalogue declaration names (whyDidWe: WhyDidWeResult, both branches).
+ */
+function registerHybridTools(server: McpServer, registered: Map<string, RegisteredTool>, apiKey: string | undefined) {
+  const handlers = new Map([...registered].map(([name, tool]) => [name, tool.handler as (args: unknown, extra: unknown) => unknown]));
+  for (const [name, tool] of registered) {
+    if (!HYBRID_CLASSIC_TOOLS.includes(name)) tool.remove();
+  }
+  const hybrid = createHybridTools({
+    catalogue: CODE_MODE_CATALOGUE,
+    admit: async (signal) => {
+      await callMemoryCrystalApi({ path: MCP_TOOLS.crystal_health.route.path, apiKey, body: {}, signal });
+    },
+    invoke: async (tool, args) => {
+      const handler = handlers.get(tool);
+      if (!handler) throw new Error("not available on this server");
+      return structuredToolResult((await handler(args, {})) as CallToolResult);
+    },
+  });
+  const { search, execute } = HYBRID_TOOLS;
+  server.registerTool(
+    search.name,
+    { title: search.title, description: search.description, inputSchema: search.input, annotations: search.annotations },
+    async (args) => hybrid.search(args),
+  );
+  server.registerTool(
+    execute.name,
+    { title: execute.title, description: execute.description, inputSchema: execute.input, annotations: execute.annotations },
+    async (args, extra) => hybrid.execute(args, extra.signal),
+  );
+}
+
+/**
+ * Normalize a JSON-RPC tools/call request that omits the "arguments" member.
+ * Tools without required arguments accept `{}` when arguments is missing.
+ * JSON-RPC batch requests (arrays) are handled element-by-element.
+ */
+function normalizeMissingArguments(body: unknown): unknown {
+  if (Array.isArray(body)) {
+    return body.map((item) => normalizeMissingArguments(item));
+  }
+  if (!body || typeof body !== "object") return body;
+  const obj = body as Record<string, unknown>;
+  if (obj.method !== "tools/call") return obj;
+  if (!("params" in obj) || typeof obj.params !== "object" || obj.params === null) return obj;
+  const params = obj.params as Record<string, unknown>;
+  if ("arguments" in params) return obj;
+  return { ...obj, params: { ...params, arguments: {} } };
+}
+
+async function handleMcpRequest(req: Request, res: express.Response) {
+  const toolMode = resolveToolMode();
+  const server = createServer(req, toolMode);
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+
+  try {
+    // Hybrid: a client that disconnects first closes the transport, which aborts execute.
+    if (toolMode === "hybrid") {
+      res.on("close", () => {
+        if (!res.writableFinished) void transport.close().catch(() => undefined);
+      });
+    }
+    await server.connect(transport);
+    const normalizedBody = normalizeMissingArguments(req.body);
+    await transport.handleRequest(req, res, normalizedBody);
+  } catch (error) {
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: "2.0",
+        error: {
+          code: -32603,
+          message: error instanceof Error ? error.message : "Internal server error",
+        },
+        id: null,
+      });
+    }
+  } finally {
+    await transport.close().catch(() => undefined);
+    await server.close().catch(() => undefined);
+  }
+}
+
+const host = process.env.HOST || "0.0.0.0";
+const port = Number.parseInt(process.env.PORT || String(DEFAULT_PORT), 10);
+const allowedHosts = [
+  ...(process.env.MCP_ALLOWED_HOSTS || "").split(",").map((value) => value.trim()).filter(Boolean),
+  process.env.RAILWAY_PUBLIC_DOMAIN,
+  process.env.RAILWAY_PRIVATE_DOMAIN,
+  "healthcheck.railway.app",
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+].filter((value): value is string => Boolean(value));
+const app = createMcpExpressApp({ host, allowedHosts: [...new Set(allowedHosts)] });
+
+app.use(express.json({ limit: "1mb" }));
+
+// MCP client compatibility middleware:
+// 1. Patch Accept header — SDK returns 406 unless both application/json and
+//    text/event-stream are present. Some clients (e.g. Codex) send narrower values.
+// 2. Log request metadata for discovery diagnostics (no secrets or bodies).
+app.use("/mcp", (req, res, next) => {
+  const originalAccept = req.headers.accept || "";
+  const needs = [];
+  if (!originalAccept.includes("application/json")) needs.push("application/json");
+  if (!originalAccept.includes("text/event-stream")) needs.push("text/event-stream");
+  if (needs.length) {
+    req.headers.accept = originalAccept
+      ? `${originalAccept}, ${needs.join(", ")}`
+      : needs.join(", ");
+  }
+
+  // Extract MCP method name from JSON-RPC body (if parsed)
+  const mcpMethod =
+    req.body?.method || (Array.isArray(req.body) ? req.body[0]?.method : undefined) || "-";
+  const hasAuth = Boolean(req.headers.authorization);
+
+  res.on("finish", () => {
+    console.log(
+      `[mcp] ${req.method} ${mcpMethod} accept=${originalAccept || "(none)"} ` +
+        `auth=${hasAuth} status=${res.statusCode} content-type=${res.getHeader("content-type") || "-"}`
+    );
+  });
+
+  if (!hasAuth) {
+    res.status(401).json({
+      jsonrpc: "2.0",
+      error: {
+        code: -32001,
+        message: "Unauthorized. Send Authorization: Bearer <key>.",
+      },
+      id: req.body?.id ?? null,
+    });
+    return;
+  }
+
+  next();
+});
+
+app.get("/health", (_req, res) => {
+  res.json({
+    ok: true,
+    name: "memory-crystal-streamable-http",
+    apiUrl: getApiBaseUrl(),
+  });
+});
+
+app.post("/mcp", handleMcpRequest);
+app.get("/mcp", (_req, res) => {
+  res.status(405).json({
+    jsonrpc: "2.0",
+    error: {
+      code: -32000,
+      message: "Method not allowed. Use POST for Streamable HTTP MCP requests.",
+    },
+    id: null,
+  });
+});
+app.delete("/mcp", (_req, res) => {
+  res.status(405).json({
+    jsonrpc: "2.0",
+    error: {
+      code: -32000,
+      message: "Method not allowed.",
+    },
+    id: null,
+  });
+});
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // An invalid CRYSTAL_TOOL_MODE stops startup instead of failing every request.
+  resolveToolMode();
+  app.listen(port, host, (error?: Error) => {
+    if (error) {
+      console.error(`Memory Crystal MCP server failed to listen on ${host}:${port}: ${error.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`Memory Crystal MCP server listening on http://${host}:${port}/mcp`);
+  });
+}

@@ -1,0 +1,111 @@
+// The only listener reachable from outside. It checks the owner's key, then forwards to the MCP bridge or to an allow-listed
+// part of the Memory Crystal API with the internal token in its place. Everything else, above all the database's admin port, stays private.
+import { createHash, timingSafeEqual } from "node:crypto";
+import { createServer, request } from "node:http";
+import { INTERNAL_PORTS } from "./config.mjs";
+import { renderPage } from "./page.mjs";
+
+export const MAX_BODY_BYTES = 20 * 1024 * 1024; // the backend's own limit for one HTTP request
+const UPSTREAM_IDLE_MS = 120_000;
+const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+
+/** Every backend route a client may use. Billing, sign-in, telemetry and email routes, and those that return loopback URLs, are left out. */
+const MCP_API = new Set([
+  "asset", "asset/delete", "asset/metadata", "asset/retry", "asset/upload", "auth", "capture", "checkpoint", "edit", "edit-if-unchanged",
+  "forget", "health", "log", "memory", "memory-health", "memory-health/run", "metric", "private-memory-import", "rate-limit-check",
+  "recall", "recent-messages", "reflect", "search-messages", "session", "snapshot", "stats", "supercede", "supersede", "trace",
+  "triggers", "turn", "update", "wake", "whoami",
+].map((name) => `/api/mcp/${name}`));
+const API_TREES = ["/api/knowledge-bases", "/api/research"];
+
+/** `"bridge"`, `"site"` or null. Only plain paths match: no escapes, empty segments or dot segments reach a backend. */
+export function routeFor(path) {
+  if (!/^(\/[A-Za-z0-9_~:-][A-Za-z0-9_.~:-]*)+\/?$/.test(path)) return null;
+  if (path === "/mcp") return "bridge";
+  if (MCP_API.has(path) || path === "/api/memories") return "site";
+  return API_TREES.some((tree) => path === tree || path.startsWith(`${tree}/`)) ? "site" : null;
+}
+
+const FORWARDED = new Set(["accept", "content-type", "content-length", "last-event-id", "user-agent", "idempotency-key", "mcp-protocol-version", "mcp-session-id"]);
+const DROPPED_FROM_RESPONSE = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+  "set-cookie", "server", "x-powered-by",
+]);
+
+/** A new header set with only what the services need; cookies, forwarding headers and the owner's key are never passed on. */
+export function upstreamHeaders(headers, host, token) {
+  const out = { host, authorization: `Bearer ${token}` };
+  for (const [name, value] of Object.entries(headers)) if (FORWARDED.has(name) || name.startsWith("x-crystal-")) out[name] = value;
+  return out;
+}
+
+const sha256 = (value) => createHash("sha256").update(value).digest();
+
+/**
+ * `state` is `{ ready, token }`, filled in by the supervisor once every service runs. The gateway listens before that, so the
+ * platform sees 503 instead of a refused connection while the first start prepares the database.
+ */
+export function createGateway({ apiKey, state, publicDomain = null, ports = INTERNAL_PORTS, idleMs = UPSTREAM_IDLE_MS, maxBodyBytes = MAX_BODY_BYTES }) {
+  const expected = sha256(apiKey);
+  const authorized = (header) => {
+    const match = /^Bearer +(\S+)$/i.exec(header ?? "");
+    return match !== null && timingSafeEqual(sha256(match[1]), expected); // equal length and constant time
+  };
+
+  const server = createServer((req, res) => {
+    const send = (status, body, headers = {}) => {
+      if (res.headersSent) return res.destroy();
+      const text = typeof body === "string" ? body : JSON.stringify(body);
+      // An unread request body is not worth receiving: answer and close.
+      const close = req.complete || req.method === "GET" || req.method === "HEAD" ? {} : { connection: "close" };
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store", "x-content-type-options": "nosniff", ...close, ...headers });
+      res.end(req.method === "HEAD" ? undefined : text);
+    };
+    const [path] = req.url.split("?", 1);
+
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (path === "/health") return send(state.ready ? 200 : 503, { status: state.ready ? "ok" : "starting" });
+      if (path === "/") {
+        return send(200, renderPage({ ready: state.ready, publicDomain }), {
+          "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        });
+      }
+    }
+    if (!authorized(req.headers.authorization)) return send(401, { error: "Missing or wrong key. Send the header Authorization: Bearer <MEMORY_CRYSTAL_API_KEY>." }, { "www-authenticate": "Bearer" });
+    const target = routeFor(path);
+    if (!target) return send(404, { error: "Not found" });
+    if (!METHODS.has(req.method)) return send(405, { error: "Method not allowed" });
+    if (!state.ready) return send(503, { error: "Memory Crystal is still starting" }, { "retry-after": "5" });
+    if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes) return send(413, { error: "Request body is too large" });
+
+    const port = target === "bridge" ? ports.bridge : ports.site;
+    const upstream = request({ host: "127.0.0.1", port, method: req.method, path: req.url, headers: upstreamHeaders(req.headers, `127.0.0.1:${port}`, state.token) });
+    upstream.setTimeout(idleMs, () => {
+      send(504, { error: "The memory service did not answer in time" });
+      upstream.destroy();
+    });
+    upstream.on("response", (answer) => {
+      if (res.headersSent) return answer.resume();
+      res.writeHead(answer.statusCode, Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))));
+      answer.on("error", () => res.destroy());
+      answer.pipe(res);
+    });
+    upstream.on("error", () => { if (!res.writableEnded) send(502, { error: "The memory service is not available" }); });
+    res.on("close", () => upstream.destroy()); // the client left, or the answer is complete
+
+    let received = 0;
+    req.on("data", (chunk) => {
+      received += chunk.length;
+      if (received <= maxBodyBytes) return;
+      req.unpipe(upstream);
+      send(413, { error: "Request body is too large" });
+      upstream.destroy();
+    });
+    req.on("error", () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  server.headersTimeout = 30_000;
+  server.requestTimeout = 300_000;
+  return server;
+}

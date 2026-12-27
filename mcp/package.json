@@ -1,0 +1,39 @@
+{
+  "name": "@memorycrystal/streamable-http-mcp-server",
+  "version": "0.10.2",
+  "private": true,
+  "description": "Streamable HTTP MCP server for Memory Crystal",
+  "type": "module",
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "testedWith": {
+    "_note": "Advisory host-client compatibility. Not a hard requirement; install is never blocked. As of 2026-07-01.",
+    "clients": {
+      "claude-code": "2.1.197",
+      "codex-cli": "0.142.5",
+      "codex-desktop": "0.142.5",
+      "claude-desktop": "Sonnet 4.6 / Cowork GA",
+      "factory-droid": "0.162.0"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs build",
+    "start": "node dist/index.js",
+    "prebuild": "node scripts/build.mjs prebuild"
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "express": "^5.1.0",
+    "zod": "^4.6.6",
+    "quickjs-emscripten-core": "0.32.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.8.2"
+  }
+}

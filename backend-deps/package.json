@@ -1,0 +1,11 @@
+{
+  "name": "memorycrystal-backend-deps",
+  "private": true,
+  "description": "The exact versions the root package-lock.json pins; checked by test/export.test.mjs",
+  "dependencies": {
+    "@convex-dev/auth": "0.0.100",
+    "convex": "1.51.2",
+    "fflate": "0.8.3",
+    "standardwebhooks": "1.0.0"
+  }
+}

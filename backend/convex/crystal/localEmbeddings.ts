@@ -1,0 +1,457 @@
+/**
+ * ILL-1633: embedding profile for the account-free local backend.
+ *
+ * Hosted and existing Docker deployments leave CRYSTAL_EMBEDDING_PROFILE unset
+ * and keep the OpenRouter user-key path unchanged. A local deployment
+ * (CRYSTAL_BACKEND=local) opts in explicitly:
+ *
+ * - "local-ollama": a loopback Ollama server embeds every write and query.
+ *   No cloud call is made, even when Ollama fails or an OpenRouter key exists.
+ * - "local-openrouter": the existing personal OpenRouter key path, opted in
+ *   explicitly; the vectors carry the hosted model identity.
+ *
+ * Each profile names one vector model identity, and vectors are stamped with
+ * it. A profile only works after the deployment's memory index is claimed for
+ * that identity (the localEmbeddingIndex singleton), and the claim is only
+ * granted while the memory tables are empty. Once claimed, the configured
+ * profile must name the claimed identity, and every write to the vector table
+ * (in the write helpers, inside the writing transaction), every embedding
+ * request (before the cache) and every caller-supplied query vector is held
+ * to it. So every vector in a claimed index has the claimed identity, whatever
+ * profile changes, replacements or migrations happen later, and existing data
+ * is never adopted.
+ *
+ * ILL-1651: a deployment can also pin the Ollama model to its manifest digest
+ * (CRYSTAL_OLLAMA_EMBEDDING_DIGEST, as /api/tags reports it). A same-name
+ * model can be replaced at any time, so every request is bracketed by two
+ * /api/tags checks within its deadline, and its answer is used only when both
+ * prove the pinned model. The pin does not change the vector identity.
+ *
+ * ILL-1658: nomic-embed-text is a retrieval model trained with task prefixes,
+ * so a memory is embedded as "search_document: <text>" and a recall query as
+ * "search_query: <text>". Prefixed and unprefixed vectors are not comparable,
+ * so the prefixed vectors have their own identity (".../search-prefix-v1"): an
+ * index claimed before the prefixes were added is refused with
+ * embedding_index_mismatch, never mixed. The hosted path sends no prefix.
+ *
+ * This module imports no other repository module, so embeddings.ts,
+ * memoryVectors.ts and memoryEmbeddingRefs.ts can use it without a cycle.
+ */
+import { ConvexError } from "convex/values";
+
+export const LOCAL_OLLAMA_PROFILE = "local-ollama";
+export const LOCAL_OPENROUTER_PROFILE = "local-openrouter";
+export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
+export const DEFAULT_OLLAMA_EMBEDDING_MODEL = "nomic-embed-text";
+/**
+ * Covers a cold model load on a modest machine; a timeout is a retryable provider error. With a pinned digest it also
+ * covers both digest checks: one deadline for the whole exchange.
+ */
+export const OLLAMA_EMBED_TIMEOUT_MS = 30_000;
+/** An Ollama manifest digest as /api/tags reports it: a bare lowercase sha256, no "sha256:" prefix. */
+const OLLAMA_DIGEST = /^[0-9a-f]{64}$/;
+
+/** What a text is embedded for: a stored memory or a recall query. */
+export type EmbeddingPurpose = "document" | "query";
+type TaskPrefixes = Readonly<Record<EmbeddingPurpose, string>>;
+/**
+ * The task prefixes nomic-embed-text was trained with (its model card requires them). Measured with the same weights
+ * (ILL-1658), they lifted the 2 of 7 paraphrase fixtures that raw text left under the recall vector floor, and each
+ * query kept the same top match.
+ */
+const NOMIC_TASK_PREFIXES: TaskPrefixes = { document: "search_document: ", query: "search_query: " };
+/**
+ * Recall drops a candidate without strong lexical support whose vector score is more than this below the best one
+ * (rankRecallV2Candidates vectorGapLimit). Prefixed nomic scores sit closer together than the hosted model's, so a
+ * near-topic memory can pass the hosted floor; measured (ILL-1658), every target was the best vector hit, and this gap
+ * removed the 7 fixtures' 3 wrong matches and 24 of 28 on a 32-pair set.
+ */
+const NOMIC_RECALL_VECTOR_GAP = 0.05;
+/** The local profile's recall vector gap, or undefined (hosted and every other profile: no gap rule). */
+export function localRecallVectorGapLimit(): number | undefined {
+  try {
+    const profile = resolveLocalEmbeddingProfile();
+    return profile?.kind === "ollama" && profile.taskPrefixes ? NOMIC_RECALL_VECTOR_GAP : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** Ends the identity of a model embedded with task prefixes: its vectors are not comparable with unprefixed ones. */
+const TASK_PREFIX_IDENTITY = "search-prefix-v1";
+
+/**
+ * Supported Ollama models, their exact native vector length and their task
+ * prefixes. A model is listed only when its vectors fit the 3,072-dimensional
+ * index by exact zero extension. Any other model or length is refused, never
+ * padded or truncated. Tags are listed explicitly because each tag can name
+ * different weights.
+ */
+const OLLAMA_EMBEDDING_MODELS: ReadonlyMap<string, { nativeDimensions: number; taskPrefixes?: TaskPrefixes }> = new Map([
+  ["nomic-embed-text", { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES }],
+  ["nomic-embed-text:latest", { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES }],
+  ["nomic-embed-text:v1.5", { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES }],
+]);
+/** The vector identity of the explicit OpenRouter opt-in: the hosted model (memoryVectors.MEMORY_VECTOR_MODEL). */
+export const OPENROUTER_VECTOR_MODEL = "google/gemini-embedding-2-preview";
+
+/** Literal loopback addresses only: a host name could resolve elsewhere. */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]"]);
+
+export type LocalOllamaProfile = {
+  kind: "ollama";
+  baseUrl: string;
+  model: string;
+  nativeDimensions: number;
+  /** Stored as crystalMemoryEmbeddings.model; ties the index to this model and its task prefixes. */
+  vectorModel: string;
+  /** Set when the model embeds documents and queries with different prefixes. */
+  taskPrefixes?: TaskPrefixes;
+  /** Set only when pinned: the manifest digest /api/tags must report for `model` before and after every request. */
+  digest?: string;
+};
+export type LocalOpenRouterProfile = { kind: "openrouter" };
+export type LocalEmbeddingProfile = LocalOllamaProfile | LocalOpenRouterProfile;
+
+type ProfileEnv = Record<string, string | undefined>;
+
+function configError(message: string): Error {
+  return new Error(`Invalid local embedding configuration: ${message}`);
+}
+
+/** Refuses a vector or query whose model differs from the identity the index is claimed for. */
+export function embeddingIndexMismatch(claimed: string, requested: string) {
+  return new ConvexError({
+    code: "embedding_index_mismatch",
+    claimed,
+    requested,
+    message: `This deployment's memory index is claimed for ${claimed}; refusing ${requested}. ` +
+      "Switching providers needs a fresh local index; in-place re-embedding is not supported.",
+  });
+}
+
+/** Refuses everything on a claimed index while no profile is configured: the claim names one. */
+export function embeddingProfileRequired(claimed: string, requested: string) {
+  return new ConvexError({
+    code: "embedding_profile_required",
+    claimed,
+    requested,
+    message: `This deployment's memory index is claimed for ${claimed}; set CRYSTAL_EMBEDDING_PROFILE to the profile that produces it.`,
+  });
+}
+
+/** Refuses a profile on an index that was never claimed, so existing vectors are never adopted. */
+export function embeddingIndexUnclaimed(requested: string) {
+  return new ConvexError({
+    code: "embedding_index_unclaimed",
+    requested,
+    message: "CRYSTAL_EMBEDDING_PROFILE is set but the memory index is not claimed. " +
+      "Claim it once on an empty deployment with crystal/memoryVectors:claimLocalEmbeddingIndex.",
+  });
+}
+
+type ClaimDb = { query: (table: "localEmbeddingIndex") => any };
+
+/** The identity this deployment's memory index is claimed for, or null. One indexed point read. */
+export async function readLocalIndexClaim(db: ClaimDb): Promise<string | null> {
+  const row = await db.query("localEmbeddingIndex")
+    .withIndex("by_marker", (q: any) => q.eq("marker", "singleton"))
+    .unique();
+  if (!row) return null;
+  if (typeof row.identity !== "string" || !row.identity) throw new Error("Local embedding index claim is malformed");
+  return row.identity;
+}
+
+/** The vector identity a profile writes and queries with. */
+export function profileVectorModel(profile: LocalEmbeddingProfile): string {
+  return profile.kind === "ollama" ? profile.vectorModel : OPENROUTER_VECTOR_MODEL;
+}
+
+/**
+ * Throws unless a vector of `model` may enter, or a query vector of `model` may
+ * search, this deployment's memory index. Hosted deployments (no
+ * CRYSTAL_BACKEND=local) return without a read. A claimed local deployment
+ * accepts only the claimed model, and only while the configured profile names
+ * that model. A local deployment with a profile and no claim accepts nothing.
+ * A local deployment with neither keeps the existing Docker behaviour.
+ */
+export async function assertLocalIndexIdentity(db: ClaimDb, model: string): Promise<void> {
+  if (process.env.CRYSTAL_BACKEND !== "local") return;
+  const profile = resolveLocalEmbeddingProfile();
+  const claimed = await readLocalIndexClaim(db);
+  if (claimed === null) {
+    if (profile) throw embeddingIndexUnclaimed(model);
+    return;
+  }
+  if (!profile) throw embeddingProfileRequired(claimed, model);
+  const active = profileVectorModel(profile);
+  if (active !== claimed) throw embeddingIndexMismatch(claimed, active);
+  if (model !== claimed) throw embeddingIndexMismatch(claimed, model);
+}
+
+/**
+ * Whether a vector the caller computed may be written or searched as is. Only
+ * hosted deployments and legacy local ones (no profile and no claim) accept
+ * one; a profile or a claim means the server embeds the text itself.
+ */
+export async function localIndexAcceptsCallerVectors(db: ClaimDb): Promise<boolean> {
+  if (process.env.CRYSTAL_BACKEND !== "local") return true;
+  try {
+    if (resolveLocalEmbeddingProfile()) return false;
+  } catch {
+    return false;
+  }
+  return (await readLocalIndexClaim(db)) === null;
+}
+
+/** The vector model identity an Ollama model's zero-extended vectors are stored under. */
+export function ollamaVectorModel(model: string, nativeDimensions: number, taskPrefixed: boolean): string {
+  return `ollama/${model}/${nativeDimensions}-zero-extended${taskPrefixed ? `/${TASK_PREFIX_IDENTITY}` : ""}`;
+}
+
+/** The exact text sent to Ollama for one input: the model's task prefix for the purpose, then the text. */
+export function ollamaEmbeddingInput(profile: LocalOllamaProfile, purpose: EmbeddingPurpose, text: string): string {
+  return (profile.taskPrefixes?.[purpose] ?? "") + text;
+}
+
+function parseOllamaUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw configError("CRYSTAL_OLLAMA_URL is not a valid URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw configError("CRYSTAL_OLLAMA_URL must use http or https");
+  }
+  if (!LOOPBACK_HOSTS.has(url.hostname)) {
+    throw configError("CRYSTAL_OLLAMA_URL must use a loopback address (127.0.0.1 or [::1])");
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw configError("CRYSTAL_OLLAMA_URL must not include credentials, a query or a fragment");
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
+/**
+ * Null when no profile is set: the deployment keeps the hosted default path.
+ * Throws on any invalid setting, so a typo fails loudly instead of falling
+ * back to a cloud provider.
+ */
+export function resolveLocalEmbeddingProfile(env: ProfileEnv = process.env): LocalEmbeddingProfile | null {
+  const profile = env.CRYSTAL_EMBEDDING_PROFILE?.trim();
+  // Only an absent variable means unpinned. Any supplied value, even empty or blank, is a pin and must be valid
+  // as given (never trimmed), so a malformed pin can never silently turn pinning off.
+  const digest = env.CRYSTAL_OLLAMA_EMBEDDING_DIGEST;
+  // A pin is never silently ignored: it is only valid with the profile that enforces it.
+  if (digest !== undefined && profile !== LOCAL_OLLAMA_PROFILE) {
+    throw configError(`CRYSTAL_OLLAMA_EMBEDDING_DIGEST is only valid with CRYSTAL_EMBEDDING_PROFILE=${LOCAL_OLLAMA_PROFILE}`);
+  }
+  if (!profile) return null;
+  if (env.CRYSTAL_BACKEND !== "local") {
+    throw configError("CRYSTAL_EMBEDDING_PROFILE is only valid when CRYSTAL_BACKEND=local");
+  }
+  if (profile === LOCAL_OPENROUTER_PROFILE) return { kind: "openrouter" };
+  if (profile !== LOCAL_OLLAMA_PROFILE) {
+    throw configError(
+      `unknown CRYSTAL_EMBEDDING_PROFILE "${profile}"; use "${LOCAL_OLLAMA_PROFILE}" or "${LOCAL_OPENROUTER_PROFILE}"`,
+    );
+  }
+  const model = env.CRYSTAL_OLLAMA_EMBEDDING_MODEL?.trim() || DEFAULT_OLLAMA_EMBEDDING_MODEL;
+  const spec = OLLAMA_EMBEDDING_MODELS.get(model);
+  if (!spec) {
+    throw configError(
+      `Ollama model "${model}" is not supported; use one of ${[...OLLAMA_EMBEDDING_MODELS.keys()].join(", ")}`,
+    );
+  }
+  if (digest !== undefined && !OLLAMA_DIGEST.test(digest)) {
+    throw configError("CRYSTAL_OLLAMA_EMBEDDING_DIGEST must be 64 lowercase hex characters, without a \"sha256:\" prefix");
+  }
+  return {
+    kind: "ollama",
+    baseUrl: parseOllamaUrl(env.CRYSTAL_OLLAMA_URL?.trim() || DEFAULT_OLLAMA_URL),
+    model,
+    nativeDimensions: spec.nativeDimensions,
+    vectorModel: ollamaVectorModel(model, spec.nativeDimensions, spec.taskPrefixes !== undefined),
+    ...(spec.taskPrefixes ? { taskPrefixes: spec.taskPrefixes } : {}),
+    ...(digest !== undefined ? { digest } : {}),
+  };
+}
+
+/**
+ * Places a native vector in the first dimensions of the index and fills the
+ * rest with zeros. Dot products and norms are unchanged, so cosine similarity
+ * between two extended vectors equals that of the native vectors exactly.
+ * The length must match the model exactly, every value must be finite and the
+ * vector must not be all zeros.
+ */
+export function zeroExtendVector(vector: unknown, nativeDimensions: number, targetDimensions: number): number[] {
+  if (!Array.isArray(vector) || vector.length !== nativeDimensions) {
+    const got = Array.isArray(vector) ? vector.length : typeof vector;
+    throw new Error(`Ollama embedding dimension mismatch: got ${got}, expected ${nativeDimensions}`);
+  }
+  if (nativeDimensions > targetDimensions) {
+    throw new Error(`Ollama embedding has ${nativeDimensions} dimensions; the index holds ${targetDimensions}`);
+  }
+  let nonZero = false;
+  for (const value of vector) {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error("Ollama embedding contains a non-finite value");
+    }
+    if (value !== 0) nonZero = true;
+  }
+  if (!nonZero) throw new Error("Ollama embedding is all zeros");
+  const extended = new Array<number>(targetDimensions).fill(0);
+  for (let index = 0; index < nativeDimensions; index += 1) extended[index] = vector[index] as number;
+  return extended;
+}
+
+export type OllamaEmbeddingResponse =
+  | { ok: true; embeddings: number[][] }
+  | { ok: false; status?: number };
+
+/** Ollama names an untagged model with its ":latest" tag; any other answer, or none, is another model. */
+function sameOllamaModel(reported: unknown, requested: string): boolean {
+  if (typeof reported !== "string") return false;
+  return reported === requested || (!requested.includes(":") && reported === `${requested}:latest`);
+}
+
+type OllamaAnswer = { ok: true; payload: any } | { ok: false; status?: number };
+
+/** One JSON exchange with Ollama. Unreachable, refused redirects, timeouts, non-2xx and unparsable answers are failures. */
+async function ollamaJson(url: string, init: RequestInit, signal: AbortSignal): Promise<OllamaAnswer> {
+  try {
+    // A redirect could send local text to another host, or vouch for another server's model: treat it as a failure.
+    const response = await fetch(url, { ...init, redirect: "error", signal });
+    if (!response.ok) return { ok: false, status: response.status };
+    return { ok: true, payload: await response.json() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+const shortDigest = (digest: string) => digest.slice(0, 12);
+
+/**
+ * Throws unless an /api/tags answer lists the profile's model and every entry naming it carries the pinned digest.
+ * Entries are matched by canonical name, so an untagged model is its ":latest" tag and never another tag. An entry
+ * may give its identity as `name`, `model` or both; when both are present they must both name the model, so an
+ * entry whose fields disagree is ambiguous and throws instead of vouching for the model.
+ */
+function assertPinnedDigest(profile: LocalOllamaProfile & { digest: string }, payload: any, when: "before" | "after"): void {
+  const models = payload?.models;
+  if (!Array.isArray(models)) throw new Error(`Ollama answered /api/tags ${when} the request without a model list`);
+  const entries = models.filter((entry: any) => {
+    const identities = [entry?.name, entry?.model].filter((identity) => identity !== undefined);
+    const matching = identities.filter((identity) => sameOllamaModel(identity, profile.model)).length;
+    if (matching > 0 && matching < identities.length) {
+      throw new Error(`Ollama lists an entry for "${profile.model}" ${when} the request whose name and model disagree`);
+    }
+    return matching > 0;
+  });
+  if (entries.length === 0) {
+    throw new Error(`Ollama does not list model "${profile.model}" ${when} the request; it cannot be verified`);
+  }
+  for (const entry of entries) {
+    if (typeof entry.digest !== "string" || !OLLAMA_DIGEST.test(entry.digest)) {
+      throw new Error(`Ollama reported a malformed digest for "${profile.model}" ${when} the request`);
+    }
+    if (entry.digest !== profile.digest) {
+      throw new Error(`Ollama model "${profile.model}" has digest ${shortDigest(entry.digest)} ${when} the request; ` +
+        `CRYSTAL_OLLAMA_EMBEDDING_DIGEST ${shortDigest(profile.digest)} is required`);
+    }
+  }
+}
+
+/** Reads /api/tags and checks the pin; a failure to read is returned (retryable), a wrong or unprovable model throws. */
+async function verifyPinnedDigest(
+  profile: LocalOllamaProfile & { digest: string },
+  when: "before" | "after",
+  signal: AbortSignal,
+): Promise<OllamaAnswer> {
+  const answer = await ollamaJson(`${profile.baseUrl}/api/tags`, { method: "GET" }, signal);
+  if (answer.ok) assertPinnedDigest(profile, answer.payload, when);
+  return answer;
+}
+
+/** Runs one Ollama exchange under OLLAMA_EMBED_TIMEOUT_MS, ending early when the caller aborts. */
+async function withOllamaDeadline<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), OLLAMA_EMBED_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) controller.abort();
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * ILL-1658: proves the pinned model before a cached vector is served, so weights replaced under the same tag are
+ * refused for a cached query too. Unpinned profiles pass without a request. A failure to read /api/tags is returned
+ * (the caller embeds afresh, which fails the same way); a wrong or unprovable model throws.
+ */
+export async function verifyOllamaPin(
+  profile: LocalOllamaProfile,
+  signal?: AbortSignal,
+): Promise<{ ok: true } | { ok: false; status?: number }> {
+  if (profile.digest === undefined) return { ok: true };
+  const pinned = { ...profile, digest: profile.digest };
+  const answer = await withOllamaDeadline(signal, (deadline) => verifyPinnedDigest(pinned, "before", deadline));
+  return answer.ok ? { ok: true } : answer;
+}
+
+/**
+ * One request to Ollama's /api/embed. Unreachable servers, timeouts and
+ * non-2xx answers return a provider failure (with the status when there is
+ * one), which callers retry like any provider error. An answer from another
+ * model, a different number of vectors or a vector of the wrong shape throws:
+ * nothing is written from an incompatible answer. Each input is sent with the
+ * model's task prefix for `purpose`.
+ *
+ * With a pinned digest, /api/tags is read right before the text is sent and
+ * right after the answer is read, under the same deadline. The text is not
+ * sent unless the first check proves the pinned model, and the answer is
+ * discarded unless the second one does too. A replacement that is undone
+ * again between the two checks is not detectable through Ollama's API.
+ */
+export async function requestOllamaEmbeddings(
+  profile: LocalOllamaProfile,
+  purpose: EmbeddingPurpose,
+  inputs: string[],
+  targetDimensions: number,
+  signal?: AbortSignal,
+): Promise<OllamaEmbeddingResponse> {
+  const pinned = profile.digest !== undefined ? { ...profile, digest: profile.digest } : null;
+  const answer = await withOllamaDeadline(signal, async (deadline): Promise<OllamaAnswer> => {
+    if (pinned) {
+      const before = await verifyPinnedDigest(pinned, "before", deadline);
+      if (!before.ok) return before;
+    }
+    const embedded = await ollamaJson(`${profile.baseUrl}/api/embed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: profile.model, input: inputs.map((text) => ollamaEmbeddingInput(profile, purpose, text)) }),
+    }, deadline);
+    if (!embedded.ok || !pinned) return embedded;
+    const after = await verifyPinnedDigest(pinned, "after", deadline);
+    return after.ok ? embedded : after;
+  });
+  if (!answer.ok) return answer;
+  const payload = answer.payload;
+  if (!sameOllamaModel(payload?.model, profile.model)) {
+    throw new Error(`Ollama answered with model "${String(payload?.model)}", expected "${profile.model}"`);
+  }
+  const embeddings = payload?.embeddings;
+  if (!Array.isArray(embeddings) || embeddings.length !== inputs.length) {
+    throw new Error(
+      `Ollama returned ${Array.isArray(embeddings) ? embeddings.length : "no"} embeddings for ${inputs.length} inputs`,
+    );
+  }
+  return {
+    ok: true,
+    embeddings: embeddings.map((vector: unknown) => zeroExtendVector(vector, profile.nativeDimensions, targetDimensions)),
+  };
+}

@@ -1,0 +1,73 @@
+# Memory Crystal server
+
+Your own private memory for AI assistants, in one container. Claude Code, Codex, Cursor and any other app that supports remote MCP servers can save to it and recall from it, from every computer you use.
+
+- **Private:** memories live on your volume. There is no Memory Crystal account, and no memory is sent to Memory Crystal.
+- **No AI key needed:** a small search model ([nomic-embed-text](https://ollama.com/library/nomic-embed-text)) runs inside the container.
+- **One service, one volume, one key.**
+
+## Deploy on Railway
+
+Use the template. It creates the service, a volume at `/data`, a public address and a random `MEMORY_CRYSTAL_API_KEY`. The first deploy takes several minutes: it builds the container, downloads the database program and sets up the database. Later restarts are quick.
+
+To set it up by hand, or for several separate servers, use `.railway/railway.ts` (see the comments in it), or create a service from this repository with:
+
+| Setting | Value |
+|---|---|
+| Volume mount path | `/data` (required: the server refuses to start without it) |
+| Health check path | `/health`, timeout 900 seconds |
+| Replicas | 1 (never more) |
+| `MEMORY_CRYSTAL_API_KEY` | a random secret of at least 32 characters |
+| `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | `30` |
+
+Plan for about 1.5 GB of memory at peak; it settles near 0.8 GB. Use Railway's Hobby plan or higher: the Free plan's 0.5 GB of memory is not enough. Railway bills by use.
+
+## Run it anywhere else
+
+Any Linux computer with Docker (x64 or arm64) works. The volume must be a local disk, not a network share.
+
+```bash
+docker build -t memory-crystal .
+docker run -d --name memory-crystal --restart unless-stopped --stop-timeout 30 \
+  -p 127.0.0.1:8080:8080 -v memory-crystal:/data \
+  -e MEMORY_CRYSTAL_API_KEY="$(openssl rand -hex 32)" memory-crystal
+```
+
+Put HTTPS in front of it before you use it from another computer: the key travels with every request.
+
+## Connect your apps
+
+The address is `https://YOUR-DOMAIN/mcp`, and every request needs the header `Authorization: Bearer YOUR_KEY`. The key is the variable `MEMORY_CRYSTAL_API_KEY` in your hosting dashboard.
+
+```bash
+claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header "Authorization: Bearer YOUR_KEY"
+```
+
+Other apps: add a remote server of type "streamable HTTP" with that address and header. Apps that accept only an address, with no way to send a header, are not supported yet.
+
+Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYSTAL_API_URL` to `https://YOUR-DOMAIN` and use the same key.
+
+## Keep it safe
+
+- **The key is full access.** Anyone who has it can read, change and delete every memory. To replace it, change the variable and redeploy, then update your apps.
+- **One owner.** Everyone who uses the key shares one memory. Give each person or company their own deployment.
+- **Back up the volume.** Turn on Railway's volume backups. Deleting the volume deletes every memory.
+- Only the gateway is reachable from outside. The database's admin port and the search model listen inside the container only.
+
+## Update
+
+Railway can redeploy when this repository changes. On its next start the server updates the database schema and keeps your memories. Take a volume backup first. Going back to an older version after an update is not supported.
+
+## What is not included yet
+
+- The web dashboard. Use your AI app's memory tools.
+- Automatic extraction of memories from raw chats, which needs an AI provider key. Memories your assistant saves on purpose, message search and recall all work.
+- Links to download stored files.
+
+## Troubleshooting
+
+`GET /health` answers `200` when everything runs and `503` while starting. The service log says what it is doing, and names the problem if it stops. If one part fails, the whole container restarts by itself.
+
+## Licences
+
+Memory Crystal is MIT licensed (see `LICENSE`). The build also downloads Ollama (MIT) and nomic-embed-text (Apache-2.0). On first start the server downloads Convex's own backend release, which is under FSL-1.1-Apache-2.0: free to run for yourself, but not for offering a competing database service. This repository contains no copy of it.

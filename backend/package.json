@@ -1,0 +1,14 @@
+{
+  "name": "memorycrystal-local-backend",
+  "version": "0.10.2-server",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@convex-dev/auth": "0.0.100",
+    "convex": "^1.51.2",
+    "fflate": "^0.8.2",
+    "standardwebhooks": "^1.0.0"
+  }
+}

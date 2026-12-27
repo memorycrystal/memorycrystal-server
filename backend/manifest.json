@@ -1,0 +1,1045 @@
+{
+  "schemaVersion": 1,
+  "name": "memorycrystal-local-backend",
+  "version": "0.10.2-server",
+  "installerCompatibility": ">=0.8.0-local-first",
+  "createdAt": "2026-12-27T15:59:46.000Z",
+  "sourceDateEpoch": 1798387186,
+  "requiredPorts": [
+    3210,
+    3211,
+    6791
+  ],
+  "endpoints": {
+    "convexApi": "http://127.0.0.1:3210",
+    "convexSite": "http://127.0.0.1:3211",
+    "dashboard": "http://127.0.0.1:6791"
+  },
+  "entrypoints": {
+    "install": "bin/install",
+    "doctor": "bin/doctor",
+    "upgrade": "bin/upgrade",
+    "rollback": "bin/rollback",
+    "powershellInstall": "bin/install.ps1",
+    "powershellDoctor": "bin/doctor.ps1",
+    "powershellRollback": "bin/rollback.ps1"
+  },
+  "files": [
+    {
+      "path": "bin/doctor",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/doctor.ps1",
+      "sha256": "ae98bf9455044853d1e1585f3fb2acc0962724c35c418623d5f51368542f5b3a"
+    },
+    {
+      "path": "bin/doctor.sh",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/down",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/down.ps1",
+      "sha256": "ae98bf9455044853d1e1585f3fb2acc0962724c35c418623d5f51368542f5b3a"
+    },
+    {
+      "path": "bin/down.sh",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/install",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/install.ps1",
+      "sha256": "ae98bf9455044853d1e1585f3fb2acc0962724c35c418623d5f51368542f5b3a"
+    },
+    {
+      "path": "bin/install.sh",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/rollback",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/rollback.ps1",
+      "sha256": "ae98bf9455044853d1e1585f3fb2acc0962724c35c418623d5f51368542f5b3a"
+    },
+    {
+      "path": "bin/upgrade",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "bin/upgrade.ps1",
+      "sha256": "ae98bf9455044853d1e1585f3fb2acc0962724c35c418623d5f51368542f5b3a"
+    },
+    {
+      "path": "bin/upgrade.sh",
+      "sha256": "c69d6afd60cdfd0d4020da8ebefc14f7e8e87291bbce778390701bb00e71b76f"
+    },
+    {
+      "path": "convex/_generated/api.d.ts",
+      "sha256": "bf85eb59837f1c558d03280666650902d272c8837d2526826d7f9d0dc4678131"
+    },
+    {
+      "path": "convex/_generated/api.js",
+      "sha256": "3a052d74f6f841c896724f81144d0c74dc17d60355fca52bbde1af45b0d36106"
+    },
+    {
+      "path": "convex/_generated/dataModel.d.ts",
+      "sha256": "db177073d16a4393c7a96bcdc3a2a904e88c2432d54d138ca7715cc431982c17"
+    },
+    {
+      "path": "convex/_generated/server.d.ts",
+      "sha256": "786dd4d1343c1712951d44d9cb493887f0d8b293e028930c4a9c7cc16f06c70e"
+    },
+    {
+      "path": "convex/_generated/server.js",
+      "sha256": "d898c3306539b61b39c6389f6b8352ec315c76746cbdce6bb12fb437e512bef5"
+    },
+    {
+      "path": "convex/auth.config.ts",
+      "sha256": "3fd31060734a38e5eaa3ea6d134ced4810f436aceda5eb8c2d0347ea3f410813"
+    },
+    {
+      "path": "convex/auth.ts",
+      "sha256": "f958a3959845fe4a53800985bd4b15e32017c8f551d1f38f6e78a4670033dc14"
+    },
+    {
+      "path": "convex/authUsers.ts",
+      "sha256": "42174d925ebe7d9349419861218b3f5c217ac46dcb3c399803ce5874797581a7"
+    },
+    {
+      "path": "convex/crons.ts",
+      "sha256": "24f6785f7ba9fb82e420c0ec65978fb8998d5cff55e5293b358f0ba700c4a4ac"
+    },
+    {
+      "path": "convex/crystal/M9_CUTOVER.md",
+      "sha256": "5123ff811675a6de70ecbc374386e157565f92dd613ed6b83ce2bbef4083bc4e"
+    },
+    {
+      "path": "convex/crystal/accountMerge.ts",
+      "sha256": "2f2a842ec53592a4c15b84cec7cb2cce1cd0d10f1424de7a3f32723393e5c2ad"
+    },
+    {
+      "path": "convex/crystal/accountPurge.ts",
+      "sha256": "9362cd6e86f2dade11eef876545ef5c2f2043e70255bd1368e338767c0e9ccc9"
+    },
+    {
+      "path": "convex/crystal/accountPurgeGuards.ts",
+      "sha256": "3e8350957f1b68b4aa861688ac11e99c23cd67b7d93fa9bea24452560af416e4"
+    },
+    {
+      "path": "convex/crystal/accountPurgeModel.ts",
+      "sha256": "da073d8324eed491643c10a7ba722a860500665e17fdf83d6bf5b901f72062f5"
+    },
+    {
+      "path": "convex/crystal/accountPurgeOwnership.ts",
+      "sha256": "d278ca192cdd0db6cbffec738e9546effef9c38a4fef63dfa19d8c048f7894a3"
+    },
+    {
+      "path": "convex/crystal/accountPurgeReads.ts",
+      "sha256": "01dd060f0ebb63c142268dbcd07fd9a67e90a09cab5eeaa23aef088675974114"
+    },
+    {
+      "path": "convex/crystal/accountPurgeRegistry.ts",
+      "sha256": "c2f92a9072a5ad46c1810e52e4c490216e57c2b2b6aa9a4385039c1431324c29"
+    },
+    {
+      "path": "convex/crystal/accountPurgeReports.ts",
+      "sha256": "00ab0731ff2fa58ae380816ffbc4c1d31cbddf6491d6eb19cec6e0cef02110e3"
+    },
+    {
+      "path": "convex/crystal/accountPurgeState.ts",
+      "sha256": "38cde3df00e6222a02aa5605e5559ed5adde74baa7c390098b2fb57532de0dcd"
+    },
+    {
+      "path": "convex/crystal/accountRateLimit.ts",
+      "sha256": "02a487e14490385cb3dfafbcb814b71cb45bc64c149dd8c3f051f6e486f3dd36"
+    },
+    {
+      "path": "convex/crystal/adminEmails.ts",
+      "sha256": "e17a8a279c3ba622fdebc56e1d5ec3327315c793751e898876ba9caf03417ee7"
+    },
+    {
+      "path": "convex/crystal/adminSettings/resolvers.ts",
+      "sha256": "8d6e3f81c875edd29ada67ea49484c6c35fcac29cca4d9c9bce042be70bbe35d"
+    },
+    {
+      "path": "convex/crystal/adminSupport.ts",
+      "sha256": "5586bc430a77fc88f8c516f577cfa21eb2c5655577d7f29593d39482ab5c1e94"
+    },
+    {
+      "path": "convex/crystal/agentRecallPolicies.ts",
+      "sha256": "b982a07cce18135fa6e58bbd2e3a2870582e745d65792d36c892344407e0913c"
+    },
+    {
+      "path": "convex/crystal/agentStamp.ts",
+      "sha256": "60da4dc82dcf80af04fda142e8efc64d4a227b715a6f3cd23cf56f4e27292df3"
+    },
+    {
+      "path": "convex/crystal/agentStampReport.ts",
+      "sha256": "c81c8bd7002be5da2c4a0576087dfc4ff5e6c8356f0b671c0a724291a4d69aac"
+    },
+    {
+      "path": "convex/crystal/apiKeyLimits.ts",
+      "sha256": "24a3e417ccad659add8c15a7888f2227bbdb40b4df480c9ddb8fdcc378ed7f7b"
+    },
+    {
+      "path": "convex/crystal/apiKeyRotationGuards.ts",
+      "sha256": "706b1101c2d920ec6827fa9c3ad0bea17a31276afedeb71c1df266f8575b9797"
+    },
+    {
+      "path": "convex/crystal/apiKeyRotationIntegrity.ts",
+      "sha256": "80ed2a353ab670e21de27914e7e4e11b03bd5ad86134bbdb942af8b01af65dac"
+    },
+    {
+      "path": "convex/crystal/apiKeys.ts",
+      "sha256": "78d8017b37f6d829eadc075aaec2e085021a7de36336daa9f6ee45a3e15876aa"
+    },
+    {
+      "path": "convex/crystal/archivedPurge.ts",
+      "sha256": "034e3106860c529f3465628dc901481c06517e512a0c2893ea4313cb5b7ced18"
+    },
+    {
+      "path": "convex/crystal/assetStorage.ts",
+      "sha256": "5ef5194ee34dc0c73dae9d5291e3e59be0eea854b1f95ea0162b15d7e6e7bc83"
+    },
+    {
+      "path": "convex/crystal/assets.ts",
+      "sha256": "bffcfeae8167b9d345b05839691ee93ee7177149d3ccab9f20836d84d83a8fcb"
+    },
+    {
+      "path": "convex/crystal/auth.ts",
+      "sha256": "fc914f4840a46353506d2ba1801e0d8e7c760b7bb95db4ddb47ce5c9a30ef5d9"
+    },
+    {
+      "path": "convex/crystal/authLookup.ts",
+      "sha256": "ab455008ae513b231f151442009f5d0be78f55d3416c621fd6a55ed7d5fd5086"
+    },
+    {
+      "path": "convex/crystal/backlogDrain.ts",
+      "sha256": "a38274f2d937748f934b65ecef6fa059766a5a5ba118a6a0e6df1c2cf499ea22"
+    },
+    {
+      "path": "convex/crystal/buildInfo.generated.ts",
+      "sha256": "2bfb89c3080a172c2b47797521dc9b00da88d8f41d6ebbe6a920694b35e08224"
+    },
+    {
+      "path": "convex/crystal/buildInfo.ts",
+      "sha256": "e880dd04fa6383a8d9e2eb39f5b9d4a86f00e38093e1488248d94261074b035f"
+    },
+    {
+      "path": "convex/crystal/capacityPolicy.ts",
+      "sha256": "163d4462683fd73c0b53c143730e4683876ae4354d594fcd58f9ce28b435c5c4"
+    },
+    {
+      "path": "convex/crystal/channelClassifier.ts",
+      "sha256": "f044c0631a4eb91d65f48ae90c00f0991cb65fb8f60f89c1d694523ca335f7f1"
+    },
+    {
+      "path": "convex/crystal/channelScope.ts",
+      "sha256": "7036c1e5c4a83a9d74d6b82321f97c78d7dab14aa23c7283cfd7fc9455d78d9c"
+    },
+    {
+      "path": "convex/crystal/checkpoints.ts",
+      "sha256": "b3d2ea4efeb3536b19611c1fff67c42ae01e12127dcd2845dc4f63c468ae8a27"
+    },
+    {
+      "path": "convex/crystal/cleanup.ts",
+      "sha256": "858fc1d8cd86136088f62972f54918bd3b028ca4f76d47e7c6dfff7bad93a1ca"
+    },
+    {
+      "path": "convex/crystal/cleanupProjection.ts",
+      "sha256": "41fa7ca7aabe1e8b5efd75e4e0a14f7776b0e0987c183bb243f61de4753421fd"
+    },
+    {
+      "path": "convex/crystal/contentHash.ts",
+      "sha256": "e3b128ed700de8f13b1565c3e794a7d5df0c33097fd44c111fe38d3f835aea14"
+    },
+    {
+      "path": "convex/crystal/contentScanner.ts",
+      "sha256": "f0c1e271104a42d9d9508eabc1b6945794d46b4a23a1c83479a40758e831f4ea"
+    },
+    {
+      "path": "convex/crystal/costBreaker.ts",
+      "sha256": "a5f9c1f6042980b2e3301849dc09613446e16cad6b291b4e829bf116f504ff72"
+    },
+    {
+      "path": "convex/crystal/crypto.ts",
+      "sha256": "eddd892a894bad82ef0ac5e55594cc23d31899a42947e90c7cd80512a401ff09"
+    },
+    {
+      "path": "convex/crystal/dashboard.ts",
+      "sha256": "5f7fcf29614bbeeb1b24144e2b0b215c5bba45b9e0143aa9e574e02988eeac08"
+    },
+    {
+      "path": "convex/crystal/dashboardTotals.ts",
+      "sha256": "fad03b1362f8f06d00b32e884c8b74c36a6a77e4fe152b9576b67acdadb08fe9"
+    },
+    {
+      "path": "convex/crystal/decay.ts",
+      "sha256": "a71c17a97e91ca15d3308867bc47a6ddc8b42c98a316e5547cdfc72207c84e35"
+    },
+    {
+      "path": "convex/crystal/decayModel.ts",
+      "sha256": "abfea13d256c85b147b5e515438c3153cfd75b02f7d531cec38d58b2389fce92"
+    },
+    {
+      "path": "convex/crystal/deviceAuth.ts",
+      "sha256": "1e3c6beb435a9383d64bb074c95ee5f36f56cf6449ab313cab6e8804dda048d2"
+    },
+    {
+      "path": "convex/crystal/deviceHttp.ts",
+      "sha256": "775f5e49caae85e1d421df33975f8fd1f4caaf6a57652d5041fa60240da7f369"
+    },
+    {
+      "path": "convex/crystal/distillationModels.ts",
+      "sha256": "6d2d09828ae61a0948628b3d9ee6f4b0b058f18955e50e93f7ac2c5be449f11e"
+    },
+    {
+      "path": "convex/crystal/distillationPause.helper.ts",
+      "sha256": "f7f31cbdc909d5486ca909b9dbea1a089e7d8632eb92822534572f3a256a3a37"
+    },
+    {
+      "path": "convex/crystal/distillationProfiles.ts",
+      "sha256": "24adc399ed8fe28e1dfd92d57f7442a59808c5193d0d870e5f7c161a5d765952"
+    },
+    {
+      "path": "convex/crystal/distillationQueue.ts",
+      "sha256": "adbd7fa3d353972e03f158fbddadf20aeade9ed17e0432a41d1795c701e6d0d3"
+    },
+    {
+      "path": "convex/crystal/distillationRecovery.ts",
+      "sha256": "71f73afb9be4bb4885893061b797ddc7aa6f68359183f7f4fca831c76a2a8b4e"
+    },
+    {
+      "path": "convex/crystal/emailCrons.ts",
+      "sha256": "60e037f15bda928b96ed5d829447a6dc4caa83cf5e4c5d604c96ee406545acea"
+    },
+    {
+      "path": "convex/crystal/emailDefaults.ts",
+      "sha256": "900fde1ed0d97731a2d3d54c102471d1e0800c6316b2ab919587a2c8d8cc9383"
+    },
+    {
+      "path": "convex/crystal/emailEngine.ts",
+      "sha256": "51170977ac49162841925321c67d9cb5b2abc1d2c1734e32b52986d9a5be3721"
+    },
+    {
+      "path": "convex/crystal/emailPreferences.ts",
+      "sha256": "68e713909d0e0721421d06f56b0de4ee9e24c37f0c62716eaa2b23dee75d6395"
+    },
+    {
+      "path": "convex/crystal/emailTemplates.ts",
+      "sha256": "ff28f9e1bd0b7857816ce4b9e03e49cf818dedc257a68577cdde76e7ce2fcfab"
+    },
+    {
+      "path": "convex/crystal/emailUnsubscribe.ts",
+      "sha256": "b3913a370060981ccf6de1da3a10bf1ea28cdf36d29f59d71328601abfdaf7b4"
+    },
+    {
+      "path": "convex/crystal/embedRetry.ts",
+      "sha256": "8f014a12033feed48038f4ddbad216ac5d5a1ce64403f1bfe0d5fd5d930f5fb6"
+    },
+    {
+      "path": "convex/crystal/embeddingInput.ts",
+      "sha256": "e0ed244dd9cfec4c4dd61c1aafb7dab23b084f31faccbb6d5f0691295c9b420b"
+    },
+    {
+      "path": "convex/crystal/embeddings.ts",
+      "sha256": "a2d80a7634c09b9ed1942bec94618d5d0bbe9f431e9c6ea09775aa4e5a2cf828"
+    },
+    {
+      "path": "convex/crystal/evalStats.ts",
+      "sha256": "223036e721252fba10dc3a355d518b8a867c163b9c958489daf34ac8349746e4"
+    },
+    {
+      "path": "convex/crystal/exactDuplicate.ts",
+      "sha256": "6ffede6052d6712581b69d7ca938a6c04e9ab7c7d8107c1d085ad87dfba461e5"
+    },
+    {
+      "path": "convex/crystal/forgetting.ts",
+      "sha256": "e14bcfbcebbca68130c3bdb3880acab016f8574830b9f17c777170c7746585dc"
+    },
+    {
+      "path": "convex/crystal/freshnessClassifier.ts",
+      "sha256": "bb22e4c2fec4e6d1ae63d742aeaefbb3cfa1b8c16f4882956db741b24c3b607d"
+    },
+    {
+      "path": "convex/crystal/frontendJobs.ts",
+      "sha256": "c5a3cb3435d89e3bbeca2956e54c780c071ab5df50c86c046614795a6047460e"
+    },
+    {
+      "path": "convex/crystal/geminiGuardrail.ts",
+      "sha256": "f7cbdcc983b471c3cac4d810ee7ffcaca2d0fb6d09abb09fe80355abc07173ce"
+    },
+    {
+      "path": "convex/crystal/healthProbe.ts",
+      "sha256": "849335eb0e0db948a0351d0d7ec33d98dcde91037f88a72658fd9426bb45e5e3"
+    },
+    {
+      "path": "convex/crystal/hedgedRequest.ts",
+      "sha256": "568b40c71963a2607acda5893c7544db053b926fc5357f7bc5a890f40da512c6"
+    },
+    {
+      "path": "convex/crystal/httpAuth.ts",
+      "sha256": "e3801b7be71e3d3e7233de28e2513f85c58a96281edaf94ed06158d37cb19622"
+    },
+    {
+      "path": "convex/crystal/impersonation.ts",
+      "sha256": "0ceef69797d69be9ae83859aa964a604b1d236ae396c96d60d73079176f7d350"
+    },
+    {
+      "path": "convex/crystal/jobCursors.ts",
+      "sha256": "0ee329859c364891944e590c1c80e1cc83fe708c555dc78725c6f34e35e85230"
+    },
+    {
+      "path": "convex/crystal/kbCounterReconcile.ts",
+      "sha256": "290e52c39960cc028dbd54d7db261d54f52d46d70e5711a2f3a2538bc3581d87"
+    },
+    {
+      "path": "convex/crystal/kbPeerScopeBackfill.ts",
+      "sha256": "8a47ae13cb4d63c3b2d2213fa78700a7c7592cb91bc20fe570aeed4d965a8c9b"
+    },
+    {
+      "path": "convex/crystal/knowledgeBaseLifecycle.ts",
+      "sha256": "6aa81260a51d59212ea8fa905a45bc42cfccc40dcb31c03ce67088d30c9e597e"
+    },
+    {
+      "path": "convex/crystal/knowledgeBases.ts",
+      "sha256": "166bd2bb18e489fc94d1d8c97f3c0668375b1089511a8c526fa39684e3c50a83"
+    },
+    {
+      "path": "convex/crystal/knowledgeHttp.ts",
+      "sha256": "6f3d263bf24d95746637a2103137400ed8f95a7879bf2f902d9b014156a9dfc8"
+    },
+    {
+      "path": "convex/crystal/leakAudit.ts",
+      "sha256": "83462068652090dfdc3cddebe8bb3859000de78cdf1c63c7f7fe6fe16cd07923"
+    },
+    {
+      "path": "convex/crystal/leanMigration.ts",
+      "sha256": "c6d86f9e6fa4609fe20617048d0ffaf64e07a8616ee41880d812d7927efd7717"
+    },
+    {
+      "path": "convex/crystal/localAuth.ts",
+      "sha256": "5e4e9ab468d48e9b405e651593bfc36515338c070ba88945e5ca5feca85d9bd2"
+    },
+    {
+      "path": "convex/crystal/localEmbeddings.ts",
+      "sha256": "024a8e33ba94cb825d1ee82b479329da40a1a5f2ddf2c6ffb1f587ae721a7cfc"
+    },
+    {
+      "path": "convex/crystal/localQueryEmbeddingCache.ts",
+      "sha256": "3405d4808ce7adf7625e138e69d46dcb6e1f49b27df88ae241e14a2812d3a0e2"
+    },
+    {
+      "path": "convex/crystal/ltmExtraction.ts",
+      "sha256": "575f9d69d86fe6145961d19bb0bb639aa8598105b96f464401e0678d8500064d"
+    },
+    {
+      "path": "convex/crystal/ltmHygiene.ts",
+      "sha256": "cb8d7134ca794f97c67e495dac21f6a8007b437e4502773b9c0a562ee9a66dc7"
+    },
+    {
+      "path": "convex/crystal/mcp.ts",
+      "sha256": "0944bdfc2c667c36020a721ba2a93c351fe6d516a9ef009f80141e47475029f2"
+    },
+    {
+      "path": "convex/crystal/memories.ts",
+      "sha256": "b01aefdb89c628be12a7569b9b58938aef0e640750d58662e8667db58b00ad99"
+    },
+    {
+      "path": "convex/crystal/memoriesExport.ts",
+      "sha256": "9468cc2a3f1b20b97206d0b6a5e345ad155addf9fbfcb803122108a6bd5a15c0"
+    },
+    {
+      "path": "convex/crystal/memoryEmbeddingRefs.ts",
+      "sha256": "e5ed95cd51720147294b93d2c82ac9c6d4a3476a792a8f2ebfd76b1619ee1e56"
+    },
+    {
+      "path": "convex/crystal/memoryEmbeddingRefsBackfill.ts",
+      "sha256": "e654f894ce5b6b724136a37e352414fc773b46026b85e6a25f8b096df5087e6e"
+    },
+    {
+      "path": "convex/crystal/memoryHealth.ts",
+      "sha256": "404548d6b3780075aede5102afea649475cc477100449ce11bd106b450021fb5"
+    },
+    {
+      "path": "convex/crystal/memoryHealthCollect.ts",
+      "sha256": "8453af2f27263c5708d0677048626d52ef3cbc3c828d26baecfa0a7170a046d9"
+    },
+    {
+      "path": "convex/crystal/memoryHealthModel.ts",
+      "sha256": "10497fedfe94de086ac800ef12379b622e219b8a294e00fe4c744dc2f81a2907"
+    },
+    {
+      "path": "convex/crystal/memoryHealthProbe.ts",
+      "sha256": "5031db63a51d5d08cb520963f0c1ee0ff81afa26dbacedba6d59e147d72aaa1f"
+    },
+    {
+      "path": "convex/crystal/memoryHealthRubric.ts",
+      "sha256": "3ea7d2370cb7b217bfcdae0407e305ea2523c305671b47f2dd33ddfa05b133e1"
+    },
+    {
+      "path": "convex/crystal/memoryHealthSample.ts",
+      "sha256": "756693bb59d1868511e0ccfd0cb259f0333ddf63d6a94f3113a6c1de85d6328c"
+    },
+    {
+      "path": "convex/crystal/memoryInlineStrip.ts",
+      "sha256": "65998b48018c0ce0158a9b9da517b695053ab8996ae1fb05a633dbffb245acd1"
+    },
+    {
+      "path": "convex/crystal/memoryText.ts",
+      "sha256": "1f92756710446a92d46694c73a45a8593e770f745c1f99d1553d987777fcd6a5"
+    },
+    {
+      "path": "convex/crystal/memoryVectorAudit.ts",
+      "sha256": "ab74650e924a8bb37c9255014e9322199fc0fc9f8d925f0e39be93dc0cad3032"
+    },
+    {
+      "path": "convex/crystal/memoryVectorParity.ts",
+      "sha256": "2bbd518c775c158ec6018eb7b7ed7537c448fd30451dfdad9312ea2e2d8fd7b7"
+    },
+    {
+      "path": "convex/crystal/memoryVectors.ts",
+      "sha256": "564e47f0575e9efc082ff562c4aa23b28e6c7bd0a5a16afbaaec9a3d3ef00eea"
+    },
+    {
+      "path": "convex/crystal/messageEmbeddingStrip.ts",
+      "sha256": "4cc92d8d1132191b0573bd73b919bd75008add209409a2ce5a28b0950794f79f"
+    },
+    {
+      "path": "convex/crystal/messageRetirement.ts",
+      "sha256": "07508b4d3d7893b9f25abf1470a422db3e530a20465f0102a323790ac5cf8bef"
+    },
+    {
+      "path": "convex/crystal/messages.ts",
+      "sha256": "67a6465256772ac468ed7820d7453c058681b1c9b5c3942d16fec4c0d0be995a"
+    },
+    {
+      "path": "convex/crystal/metrics.ts",
+      "sha256": "c73a594fbb4d104e4f707269e574e03093c7b030308968b3d81ba7a096a26f8d"
+    },
+    {
+      "path": "convex/crystal/observability/functionCallMetrics.ts",
+      "sha256": "2627b6dee37ad4bca6cb6170e7ebff462292d16a5c69eec5579ccd4765cae67b"
+    },
+    {
+      "path": "convex/crystal/onlineMigration.ts",
+      "sha256": "673c7447e0ff763e9f96217a646927abd982acae937c3796962cc47396e8c13d"
+    },
+    {
+      "path": "convex/crystal/organicPurge.ts",
+      "sha256": "60fc6d762d2086aa39d81242478b0ad34932009991d74192db6a5c12a44a742c"
+    },
+    {
+      "path": "convex/crystal/permissions.ts",
+      "sha256": "b500a4f9918ffcbb016a2cc5c6b76a554106d2955213b7e793171ecf6c6b29c7"
+    },
+    {
+      "path": "convex/crystal/projectIdentity.ts",
+      "sha256": "c4f32450662e3f90849958312c47dcd50ae3b031080c6f125d293b354181d76f"
+    },
+    {
+      "path": "convex/crystal/projectMemoryWithoutEmbedding.ts",
+      "sha256": "2303b4d65eec1b9857788ea8cf24818d9f019a2cf309cfcf9007ec82bfff1f4d"
+    },
+    {
+      "path": "convex/crystal/providerDiagnostics.ts",
+      "sha256": "f6146323c40ce8a53bda624599647d113faeed34128c04b3942907689e45551f"
+    },
+    {
+      "path": "convex/crystal/providerGateway.ts",
+      "sha256": "ce2aca6671ecbb2ca51a81780097fa8b52dd483f4cd505d515381906c09d97b0"
+    },
+    {
+      "path": "convex/crystal/providerSettings.ts",
+      "sha256": "329f7a33cbcfd5096df3ebdfa4e68bd3861bf4bf655315ff6dfb514c1a4d7b3c"
+    },
+    {
+      "path": "convex/crystal/recall.ts",
+      "sha256": "7ccce35d33943010668cd31751f4d1cade93a636f1ed20636bf353811c50f932"
+    },
+    {
+      "path": "convex/crystal/recallBudgetPolicy.ts",
+      "sha256": "85feef8344efffb0fdb00e279cfdc6dc5af39285f86ac29b27a82f8de85efc64"
+    },
+    {
+      "path": "convex/crystal/recallCompression.ts",
+      "sha256": "ec1cb2ee8fd79b29ab9f81c0868a1e65e688f5364c5e04d396607227ae4f1afa"
+    },
+    {
+      "path": "convex/crystal/recallCoverage.ts",
+      "sha256": "69b417957d1ba4e8b2050ad9fddd9b406d8413bd53b004e98283f8dd5afa50bc"
+    },
+    {
+      "path": "convex/crystal/recallEngine/agentLayer.ts",
+      "sha256": "e36175dae29d2dbb655f98e323d2b55811eea85d25f5cea41ca65cadb3a3aca3"
+    },
+    {
+      "path": "convex/crystal/recallEngine/budgets.ts",
+      "sha256": "cc1970a7596edbe2d2e3272c2129a7e0b04a3f04af29f9d9ec88196fea0a1521"
+    },
+    {
+      "path": "convex/crystal/recallEngine/constants.ts",
+      "sha256": "6b15280b954437e6da713645b9c3905ac968a6971b68c47f10825962c9c0e9da"
+    },
+    {
+      "path": "convex/crystal/recallEngine/dedupe.ts",
+      "sha256": "7011bd73e3cb0589a44a92e0abb9b2417ea044f9a62c8cb5999cf0479e809679"
+    },
+    {
+      "path": "convex/crystal/recallEngine/degradation.ts",
+      "sha256": "59664765b1701038c99551e8f359a5664a2896f3c9a5220a5f7d2259a0ec485b"
+    },
+    {
+      "path": "convex/crystal/recallEngine/diagnostics.ts",
+      "sha256": "2797c1fc5a565a684d7dbec8a635ac66d0b8f493f4fb8af363bb2793c10c19ec"
+    },
+    {
+      "path": "convex/crystal/recallEngine/earlyReturn.ts",
+      "sha256": "eba3bb002d0c4dfdc6b0d7f37bd436b883c574fdca5a31da951d1ceca8edc326"
+    },
+    {
+      "path": "convex/crystal/recallEngine/embedPort.ts",
+      "sha256": "79d88bbc2e07a89f88078e96ac567124ec1c19e6bf313187fca9ca493ecee4b1"
+    },
+    {
+      "path": "convex/crystal/recallEngine/finalize.ts",
+      "sha256": "18ee32d819931da08f0fed979cb8042471ad02a6aa08b33b08721dac34def7dd"
+    },
+    {
+      "path": "convex/crystal/recallEngine/httpFields.ts",
+      "sha256": "a4b2694c71653dd005ef7e732807c80a40597c3be4a192572a55494a6e85508b"
+    },
+    {
+      "path": "convex/crystal/recallEngine/hydrationRefs.ts",
+      "sha256": "6366152e6f77d7ef189008e7a56e82c4b7b971fe6d90b7df9ef253a666e9de79"
+    },
+    {
+      "path": "convex/crystal/recallEngine/identifierPatterns.ts",
+      "sha256": "4db2ac88d63067c7093b41f8d3a90df370dd948d855c5095b00b4ec4c3914639"
+    },
+    {
+      "path": "convex/crystal/recallEngine/identifiers.ts",
+      "sha256": "91d38eb2ac2ce89f178e01763e2535e30f38edb080f0e7018cd5e3cb72128ca5"
+    },
+    {
+      "path": "convex/crystal/recallEngine/keepWarm.ts",
+      "sha256": "6a45881e9dcc4906421c70bc57fa071c074d857888f46d9aebe6c68f773ffaad"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lanesKnowledge.ts",
+      "sha256": "e5554c6e73fba23f15e6a8666fd1b4c98eb3f600c67f0c2027bca60021ac7e31"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lanesLexical.ts",
+      "sha256": "226b65173adda4babfd8f45bcca917124dd7396f718de028bb3594c2e1da0e8d"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lanesMessages.ts",
+      "sha256": "96ffaf537514bc97c7f63d2a33434ad03e1c46000018f5a55a0b9cb6b9a62b94"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lanesParallel.ts",
+      "sha256": "1d10a6d949de82da274ed7fb8ea61b2b0be1a169b44dca7ad79716f223167baf"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lanesSemantic.ts",
+      "sha256": "f8356051172faeaf81d3435b8d22e9a0129d9879e50c76e4463fcdeb4931feb6"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lexicalIo.ts",
+      "sha256": "ffcc8b2b745795c60989229278cc710c80230bfa8d8833891f59d3ada1a1f0a9"
+    },
+    {
+      "path": "convex/crystal/recallEngine/lexicalShape.ts",
+      "sha256": "a0ba58f8253c298274aa9bdbb087c0e07c2209c2f38269325ccaf94f8badc544"
+    },
+    {
+      "path": "convex/crystal/recallEngine/limits.ts",
+      "sha256": "930fd322153230b2b8bdbaa42cea430e742b4e7859aac2ca6dfbfe6794b8652a"
+    },
+    {
+      "path": "convex/crystal/recallEngine/memoryPolicy.ts",
+      "sha256": "1d5d3dbbae4c3c89d9a0e5ab7fc3d02607ed4543d40a210abb9f4ea8dac326b6"
+    },
+    {
+      "path": "convex/crystal/recallEngine/messagePolicy.ts",
+      "sha256": "db5dabb389dc30c1f60c93ca230124dc47a36cc209d7a30b820411d57f3f2a0c"
+    },
+    {
+      "path": "convex/crystal/recallEngine/messageQueries.ts",
+      "sha256": "8c25b021cf99578c6929efea8e5a4a9209eaccb0cfa9552e3f60f594643eaec0"
+    },
+    {
+      "path": "convex/crystal/recallEngine/normalize.ts",
+      "sha256": "c203bf7b6db4822faf984dd19530fdf9c73a25f5fc910e89bdbcf4506bf9c3ba"
+    },
+    {
+      "path": "convex/crystal/recallEngine/presets.ts",
+      "sha256": "8dab54cd66dfecdf72f6e34c58ffb8f55ea94c3292aef2df5a57c0ac249402f3"
+    },
+    {
+      "path": "convex/crystal/recallEngine/queryAnalysis.ts",
+      "sha256": "de527277fa097bfe356c485eace6052c7e83c5afa459ddd53ab5b01c9006fef1"
+    },
+    {
+      "path": "convex/crystal/recallEngine/ranking.ts",
+      "sha256": "ab382b64e644643de4964805089d689bf86e1335c67562e69bfc0087e270a058"
+    },
+    {
+      "path": "convex/crystal/recallEngine/rerank.ts",
+      "sha256": "91a7082481b08ff214216779ee3e4ce66432b155203cdcffb99feb11698392da"
+    },
+    {
+      "path": "convex/crystal/recallEngine/rerankPort.ts",
+      "sha256": "cb68d93f3d94e3b1183fb1396ae33bc7a90611f8f0d9185875eb419954701df0"
+    },
+    {
+      "path": "convex/crystal/recallEngine/response.ts",
+      "sha256": "1b339e824edbf273567012507afe8daf000947af731fdc20df182022086e5260"
+    },
+    {
+      "path": "convex/crystal/recallEngine/run.ts",
+      "sha256": "57921ca19433dadac65a3c6059b0b503fea087b080c34597d52a926f92f95661"
+    },
+    {
+      "path": "convex/crystal/recallEngine/scope.ts",
+      "sha256": "bdd5e10a5661d91582c66aafdfc6729f28c785a5acc8a12e502b670515cd92b5"
+    },
+    {
+      "path": "convex/crystal/recallEngine/sourceRole.ts",
+      "sha256": "7a567e68a47ae63744ba3c86e138314212d04b88e56d418c82935f1fa90bd419"
+    },
+    {
+      "path": "convex/crystal/recallEngine/topicalQuery.ts",
+      "sha256": "709d1550dd44d95f62508fbb287e31d1e0a7f9c285a8a2032cde60ba70f47396"
+    },
+    {
+      "path": "convex/crystal/recallEngine/types.ts",
+      "sha256": "065bf7f423e25f5df932587ca67ff8dcdbf365f50e9b339fc196c613f334ced2"
+    },
+    {
+      "path": "convex/crystal/recallHealthStats.ts",
+      "sha256": "a2b6767fd6bfef1f8f992997b6ef3c5e06f401fe196d42c541ea891ed86d3ad3"
+    },
+    {
+      "path": "convex/crystal/recallProvenance.ts",
+      "sha256": "095d41777d12c690a3368a6e99232c7305470a7943d03d03c6a584774c047814"
+    },
+    {
+      "path": "convex/crystal/recallRanking.ts",
+      "sha256": "a1815d50b6f36e689790f993b3e1b6147f6f6e40e7bfe91a6db52393816bc5d4"
+    },
+    {
+      "path": "convex/crystal/recallScopeBackfill.ts",
+      "sha256": "7e6603608a83c93fd50c3a50308226b01a53aa4e02028b8802315263eef0fbbc"
+    },
+    {
+      "path": "convex/crystal/recallTimings.ts",
+      "sha256": "6c89218b5db37cc2a2e51d4986b672612b6b472be328d592b76cdef52b6df9d7"
+    },
+    {
+      "path": "convex/crystal/redactSecrets.ts",
+      "sha256": "80d902f1a8a324fe50195f9a78df3ac4d6cca2c4104141fe9961556025fa9734"
+    },
+    {
+      "path": "convex/crystal/redactedWriteGuard.ts",
+      "sha256": "b19f3ad6aa87b5966668e2725b9f7f14d86f361b66c3db8cd5f34b98407165fa"
+    },
+    {
+      "path": "convex/crystal/reembed.ts",
+      "sha256": "0cd70f3088aabcd090de56840590459492f710b8e6a42b297529f8da64b6ae53"
+    },
+    {
+      "path": "convex/crystal/reflection.ts",
+      "sha256": "654af32555aa3ace51798f874d033d4397f41442c1821fac2f6e64268e5d3d05"
+    },
+    {
+      "path": "convex/crystal/reflectionCycle.ts",
+      "sha256": "c48ab99b4392e1979ddb8b280c51c80a3beae08238b99f52dbc3f60766e0a248"
+    },
+    {
+      "path": "convex/crystal/reflectionLog.ts",
+      "sha256": "95c02164a0e53d8cd02ba6ab22b169be28843cb60d953414c390d57e6ca92a34"
+    },
+    {
+      "path": "convex/crystal/requestEnqueues.ts",
+      "sha256": "1c2dac6c2c605647fc14fe518f465bf2b73b4f2618498bceb39ec7c05423f67e"
+    },
+    {
+      "path": "convex/crystal/research.ts",
+      "sha256": "cae136298f9b369b82f167c640e90b9f35736d7868d0839754ae4e4a7173d5d4"
+    },
+    {
+      "path": "convex/crystal/researchArtifacts.ts",
+      "sha256": "4c318441256090ab26f877379b317cfab9ea38feca2fb9adbcb7b0005fe92160"
+    },
+    {
+      "path": "convex/crystal/researchHttp.ts",
+      "sha256": "22f1084ba440bb61646e69a1c37d7592f130e1718dc8e7b95bea1610d3ca7bc1"
+    },
+    {
+      "path": "convex/crystal/researchTransfer.ts",
+      "sha256": "50ae2462c63e9afdf0ef1acafd336cbfa53eb7641e967e610e3ffb9f2d3ffc7d"
+    },
+    {
+      "path": "convex/crystal/retention.ts",
+      "sha256": "2a5f20dca587f19923521f45e82e6e0fd871717fd4b186a812e4317e157f65ec"
+    },
+    {
+      "path": "convex/crystal/salience.ts",
+      "sha256": "e262f14f384156a7db43c6918091515ea1ef45d426e3ca50f85a6c5902dac85c"
+    },
+    {
+      "path": "convex/crystal/scopeReport.ts",
+      "sha256": "df4b46e45638774b8b4e0ab610017e1e9ff7486802553dfaad361168b153540f"
+    },
+    {
+      "path": "convex/crystal/secretScrub.ts",
+      "sha256": "5a52e6f706b5a4662bf41115e2c7d133d997135088b65b0c9cbc68b91133de32"
+    },
+    {
+      "path": "convex/crystal/seed.ts",
+      "sha256": "3defc0cae58bac1ac4bff13237c41d7ff12e2fcf49c1f6d40c102ca7aae5d7d5"
+    },
+    {
+      "path": "convex/crystal/sensoryPolicy.ts",
+      "sha256": "a9c78872fe29133341980b59d66ccc1bbc036cef90395bac7938e749bad3b55c"
+    },
+    {
+      "path": "convex/crystal/sensoryPurge.ts",
+      "sha256": "22e5f0dba966279219c52029621cbbcee88d381f02e2973f7c5fa17dd6a3276e"
+    },
+    {
+      "path": "convex/crystal/sessions.ts",
+      "sha256": "99af7664d64924bdff040c6c849a5023a8c5c4ce2550ef4184e98ff9b53edc80"
+    },
+    {
+      "path": "convex/crystal/snapshots.ts",
+      "sha256": "12815a597635ed043526b6c4b33f62c530dd6f4071b74b8171cc5c7f83d9842b"
+    },
+    {
+      "path": "convex/crystal/staleArchive.ts",
+      "sha256": "e4840c4ba94ebcbb286f390b16b842ef54164cc4702cc14d883bfe978e1073c7"
+    },
+    {
+      "path": "convex/crystal/stats.ts",
+      "sha256": "cdd3be74b8c961d393444bd5510521afda8f8b69d918429972553acf66412f9b"
+    },
+    {
+      "path": "convex/crystal/turnCapture.ts",
+      "sha256": "58225c4a4c3e1b25d3603b68e82f61fbf90500b7a6166a1772901130c60e9091"
+    },
+    {
+      "path": "convex/crystal/userProfiles.ts",
+      "sha256": "c03c3a43f4653c3ee0a946c2c60492d3d3472b735cdb3307664eceb91ef75c5e"
+    },
+    {
+      "path": "convex/crystal/vectorlessSweep.ts",
+      "sha256": "2baa0c81fce9daf628c08900a49bdfb1a1ce92ab581235e7ddc9afd53a0a825e"
+    },
+    {
+      "path": "convex/crystal/verbatimWindowMigration.ts",
+      "sha256": "5b2e4b726d0eb3c86c25844ad90ba448c402656343d78913ed1de4dd9da6e440"
+    },
+    {
+      "path": "convex/crystal/wake.ts",
+      "sha256": "3a84802c835920f4018a0a784aa01937ea31e7ee023b31998fe86474bbd0bb52"
+    },
+    {
+      "path": "convex/crystal/writeDedupe.ts",
+      "sha256": "2bfb772a9b0daa368bc8150a9cdf30ece535c71dfe7d3186180cc5860c57e9b6"
+    },
+    {
+      "path": "convex/email.ts",
+      "sha256": "6360496c1ed966bbd53d644714f7577dd56e968c62333aa2273a113393100e86"
+    },
+    {
+      "path": "convex/eslint_rules/no_public_userid_arg.js",
+      "sha256": "00a20916e26b862ade80125ab5ce227c78ada796af58341a6ee347cf82a64b2b"
+    },
+    {
+      "path": "convex/http.ts",
+      "sha256": "23d05d2c77a9ea2e423370a980961eade6a67a670461ab0d55125def6d825d13"
+    },
+    {
+      "path": "convex/local/SCHEMA.md",
+      "sha256": "d5555ce3cc43b3b95c7f3a7d20947970736ad1f12c222eafe8d1b1e635754d9c"
+    },
+    {
+      "path": "convex/local/TELEMETRY.md",
+      "sha256": "acf006660d9756ac433bc7bfa804ad5a034f90182b3025eda61e7c8b4633b3f4"
+    },
+    {
+      "path": "convex/local/apiKeys.ts",
+      "sha256": "ec33e86d6c6a64c486ef88efe2c44dcdc3ee1469154e256e151bd049afa2ba31"
+    },
+    {
+      "path": "convex/local/bootstrap.ts",
+      "sha256": "ebd6251b1be45fad3c971fbf8d5d8ba75c312465bc9b67a63272caa599cd86c9"
+    },
+    {
+      "path": "convex/local/telemetryPush.ts",
+      "sha256": "ac63ea5cd0d4bdef9ebc6a48dbacd0cad6c75923fc7c96de42baa1756afbdccf"
+    },
+    {
+      "path": "convex/local/telemetry_crons.ts",
+      "sha256": "ec068c0888cade66665314bef355e48c87cf46eaf4330de9432ced4a46e73798"
+    },
+    {
+      "path": "convex/localCrons.ts",
+      "sha256": "92d8eb3858a5ddb66778eef023ee243457495006583a376ce1f03a300e0cd911"
+    },
+    {
+      "path": "convex/schema.ts",
+      "sha256": "41986bb62872af90826e32ee672085bf6af621620cacb26e32586171b64435e5"
+    },
+    {
+      "path": "convex/selfHosted/adminEmails.ts",
+      "sha256": "e17a8a279c3ba622fdebc56e1d5ec3327315c793751e898876ba9caf03417ee7"
+    },
+    {
+      "path": "convex/selfHosted/adminSettingsResolvers.ts",
+      "sha256": "8d6e3f81c875edd29ada67ea49484c6c35fcac29cca4d9c9bce042be70bbe35d"
+    },
+    {
+      "path": "convex/selfHosted/adminSupport.ts",
+      "sha256": "5586bc430a77fc88f8c516f577cfa21eb2c5655577d7f29593d39482ab5c1e94"
+    },
+    {
+      "path": "convex/tsconfig.json",
+      "sha256": "c03a297a5e103f330ca7c7abf2a453c8d87a8b32853ab2fe983b3fc6c5482d0f"
+    },
+    {
+      "path": "infra/convex/.env.local.template",
+      "sha256": "dabbe837056ee36bff2f0c25cc563899c0d2ead3563e8863a03cedb1b585ef7e"
+    },
+    {
+      "path": "infra/convex/deployment-env.template.json",
+      "sha256": "884da6fcef5a923ea00ae14307ccc7b0728fe8e8cb9f2c257eab0318f66ec5e6"
+    },
+    {
+      "path": "infra/convex/docker-compose.yml",
+      "sha256": "c875cb933e33d330303a59d91b7b9369af6a9aa6c0f93b5dec965ceed28af7a0"
+    },
+    {
+      "path": "package.json",
+      "sha256": "efcf46c6a44aa5596b0e682af7a3d3e71fe77f9d0bae61700c40c6e935742370"
+    },
+    {
+      "path": "scripts/convex-local-auth-keys.ts",
+      "sha256": "b2918780b96b5c0cffabc7ba030ac4c57c8fd9d5e3e5f6885948468cacf0aa74"
+    },
+    {
+      "path": "scripts/convex-local-backup.sh",
+      "sha256": "c0841a33dd19183002924d7e94f32094ea560d8672d8699d4bca9c1f086a5850"
+    },
+    {
+      "path": "scripts/convex-local-doctor.sh",
+      "sha256": "a4e7bfe5334830d8d1e43bc67f4e94b04055a53bbecff3285efcdbf9dbc4bbcd"
+    },
+    {
+      "path": "scripts/convex-local-down.sh",
+      "sha256": "5465d44277b3e8ea6b186c1ec12dd88ab4e38f254551ef66a55338a277641416"
+    },
+    {
+      "path": "scripts/convex-local-import-auth.ts",
+      "sha256": "fd4ca1f6653e5fdebe6a604b5e7b1cfe3a925da5be6baac42d491f4867a0c944"
+    },
+    {
+      "path": "scripts/convex-local-provision-env.ts",
+      "sha256": "b6c10221ecac202bb1a37034a28c743473deb1b6cc04c6d4438275e609bcc026"
+    },
+    {
+      "path": "scripts/convex-local-restore.sh",
+      "sha256": "872b2b8efa7598e06e587a16f35df04f4faa05f27b8d147a7757538280e0ede7"
+    },
+    {
+      "path": "scripts/convex-local-up.sh",
+      "sha256": "b4f163cf3568f06352d309cdefd52000714929be6e5f8481fede922d2ba2ab90"
+    },
+    {
+      "path": "scripts/convex-local-write-env.ts",
+      "sha256": "9908971fa3a92c3cd7f5c83013a989ba7d2d251d55fd47a68dc550b62b3ea461"
+    },
+    {
+      "path": "shared/apiKeyErrors.ts",
+      "sha256": "2f183611fa45c02e457cfa3f745104b2a11325d224e1784a57b551f599b18979"
+    },
+    {
+      "path": "shared/bootstrapContract.ts",
+      "sha256": "0372520995e35ecd00d17220274339231adfbfc829c0e57f3d0179f3f5de7f76"
+    },
+    {
+      "path": "shared/capacityPolicy.ts",
+      "sha256": "713199f77cece65534237644931ef8677e217da030a5137979797d38f041ecbd"
+    },
+    {
+      "path": "shared/codemode-runner/README.md",
+      "sha256": "6c22c5028336c632c5c62181a4f9ba51030d2c3ea384fb006aff66dd3419a5a3"
+    },
+    {
+      "path": "shared/codemode-runner/guest.ts",
+      "sha256": "3e04bac62691972ba56f7786a3d55bd5465951853ee2abea24a61ac7dd6cc5bc"
+    },
+    {
+      "path": "shared/codemode-runner/hybrid.ts",
+      "sha256": "e7bfd22be0b96c5a6b808e04144f551f37f7244db3a119bd4155a536a3c884f2"
+    },
+    {
+      "path": "shared/codemode-runner/runner.ts",
+      "sha256": "6a62cf1a7b02aea34f3f622e191a750b6b98a5478246c90470b1ee633d74465e"
+    },
+    {
+      "path": "shared/codemode-runner/worker.ts",
+      "sha256": "426013176dd3292d57005dc7068314c0ddb183bbf888502113224f8c113db449"
+    },
+    {
+      "path": "shared/contentFormat.ts",
+      "sha256": "4402a5d99fa29be2edac0a1b4eafe9ddaa43cc5ba2cfb0ff9cc811421240a245"
+    },
+    {
+      "path": "shared/env.ts",
+      "sha256": "3e839121c8685ceea0dbad7811a02cf4ea0eb422a18a17278d843c7b08a9ffcb"
+    },
+    {
+      "path": "shared/mcp-tool-contract/codeModeCatalogue.ts",
+      "sha256": "1e75b07b833aa40040539ec301c1ffadb6c1962e2c71f55d35fa95abd6de64cc"
+    },
+    {
+      "path": "shared/mcp-tool-contract/codeModeMethods.json",
+      "sha256": "02e32505d37552ba68f7c85b0e480f0e0b9b98b3231c06523772f257db453f5e"
+    },
+    {
+      "path": "shared/mcp-tool-contract/codeModeResultTypes.d.ts",
+      "sha256": "a1494967e77330bae584eb7f3578545c1fb33dbb75c75b0f6f6e818406b7552a"
+    },
+    {
+      "path": "shared/mcp-tool-contract/generated/crystal.hosted.d.ts",
+      "sha256": "8ef87c5138ce00236e980485a22eef4d562722f48d67d838c9e9de4500dbf580"
+    },
+    {
+      "path": "shared/mcp-tool-contract/generated/crystal.local.d.ts",
+      "sha256": "98065298786be13d68d595cd2f122279aebfe11081161c9527713a3eb9fe746c"
+    },
+    {
+      "path": "shared/mcp-tool-contract/toolContract.ts",
+      "sha256": "c5276e844d2c96634d5267e21a7f9e395058f75f70fe2ff7fda39df81f2a23cf"
+    },
+    {
+      "path": "shared/telemetry/v1.schema.json",
+      "sha256": "add3629a25ac1bb382219e1740f747207468b456b9d0e523b07173e31b493fed"
+    },
+    {
+      "path": "shared/tierLimits.ts",
+      "sha256": "a5775de924a69566bbe88d5fecdd6595f186379c158136628e15ee8cfd305786"
+    }
+  ]
+}

@@ -1,0 +1,209 @@
+// Code Mode hybrid tool mode (ILL-1625). Canonical copy: edit shared/codemode-runner/, then run
+// `node scripts/generate-mcp-tool-contract.mjs` (README.md there). Imports resolve inside each package.
+// CRYSTAL_TOOL_MODE=hybrid lists crystal_recall, crystal_remember, search and execute. Classic is the default.
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { formatCatalogueSearch, searchCatalogue, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
+import { CODE_MODE_RESULT_SCHEMAS, MCP_TOOLS, toolInputSchema, type ToolRoute } from "../contract/toolContract.js";
+import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeResult, type CodeModeRunner } from "./runner.js";
+
+export type ToolMode = "classic" | "hybrid";
+
+/** Classic tools a hybrid server still lists and accepts by name. Every other classic name is unknown. */
+export const HYBRID_CLASSIC_TOOLS: readonly string[] = Object.freeze(["crystal_recall", "crystal_remember"]);
+
+/** Unset, empty or "classic" is classic; "hybrid" is hybrid; anything else is a configuration error. */
+export function resolveToolMode(value: string | undefined = process.env.CRYSTAL_TOOL_MODE): ToolMode {
+  const mode = (value ?? "").trim().toLowerCase();
+  if (mode === "" || mode === "classic") return "classic";
+  if (mode === "hybrid") return "hybrid";
+  throw new Error('CRYSTAL_TOOL_MODE must be "classic" or "hybrid"');
+}
+
+export const HYBRID_TOOLS = {
+  search: {
+    name: "search",
+    title: "Find Memory Crystal methods",
+    description:
+      'Find the crystal.* methods execute can call. Method names (e.g. "recall trace") return their TypeScript declarations; other words return a ranked list.',
+    input: {
+      query: z.string().min(1).max(500).describe('Method names, e.g. "recall trace", or keywords.'),
+      limit: z.number().int().min(1).max(20).optional().describe("Most keyword matches to return. Default 5."),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  execute: {
+    name: "execute",
+    title: "Run Memory Crystal code",
+    description:
+      "Run JavaScript (an async function body or an expression) in a sandbox that calls Memory Crystal as await crystal.<method>(args); find methods with search. Returns the JSON value the code returns. Time, memory and calls are limited, and methods that delete, overwrite or re-scope data are not available.",
+    input: {
+      code: z.string().min(1).max(DEFAULT_LIMITS.maxCodeChars).describe("JavaScript that returns a JSON-serializable value."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+} as const;
+
+/** tools/list entries for search and execute. */
+export function hybridToolDefinitions(): Tool[] {
+  return Object.values(HYBRID_TOOLS).map((tool) => ({
+    name: tool.name,
+    title: tool.title,
+    description: tool.description,
+    inputSchema: toolInputSchema(tool.input),
+    annotations: tool.annotations,
+  }));
+}
+
+// The execute host call in progress: its abort signal and the one route its tool may request.
+const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; route: ToolRoute }>();
+
+/** True inside an execute host call, where handlers must not log payload-bearing diagnostics. */
+export function inHostCall(): boolean {
+  return hostCall.getStore() !== undefined;
+}
+
+/**
+ * For each server's HTTP request helper. Outside a host call it returns undefined, so classic calls
+ * are unchanged. Inside one it refuses any request but the tool's declared contract route, and
+ * returns the call's abort signal.
+ */
+export function hostCallRequest(method: string, path: string): AbortSignal | undefined {
+  const call = hostCall.getStore();
+  if (!call) return undefined;
+  if (method !== call.route.method || path !== call.route.path) throw new Error("request outside the method's declared route");
+  return call.signal;
+}
+
+const ADMISSION_TIMEOUT_MS = 5_000;
+
+let runner: CodeModeRunner | null = null;
+/** One pool per process, started by the first execute. Classic mode never starts it. */
+function getRunner(): CodeModeRunner {
+  runner ??= createCodeModeRunner();
+  return runner;
+}
+
+function toolError(text: string): CallToolResult {
+  return { isError: true, content: [{ type: "text", text }] };
+}
+
+function describeIssues(error: z.ZodError): string {
+  return error.issues.slice(0, 3).map((issue) => `${issue.path.join(".") || "(arguments)"}: ${issue.message}`).join("; ");
+}
+
+/**
+ * The structured result of a tool call: its structuredContent, else its last text block as JSON.
+ * An error result throws its first text block.
+ */
+export function structuredToolResult(result: CallToolResult): unknown {
+  const texts = result.content.flatMap((item) => (item.type === "text" ? [item.text] : []));
+  if (result.isError) throw new Error(texts[0] ?? "the call failed");
+  if (result.structuredContent !== undefined) return result.structuredContent;
+  try {
+    return JSON.parse(texts.at(-1) ?? "");
+  } catch {
+    throw new Error("the call returned no structured result");
+  }
+}
+
+/** The result schema a catalogue method declares (Promise<Name>), or undefined when it has none. */
+function resultSchema(signature: string): { name: string; schema: z.ZodType } | undefined {
+  const name = /Promise<(\w+)>$/.exec(signature)?.[1];
+  if (name === undefined || !Object.prototype.hasOwnProperty.call(CODE_MODE_RESULT_SCHEMAS, name)) return undefined;
+  return { name, schema: (CODE_MODE_RESULT_SCHEMAS as Record<string, z.ZodType>)[name] };
+}
+
+export interface HybridToolsOptions {
+  /** This server's generated catalogue. Only its methods with a shared contract and a result schema are offered. */
+  catalogue: ToolCatalogue;
+  /** Narrow the offer further to the tools this server binds correctly; others are neither shown nor callable. */
+  bindable?: (tool: string) => boolean;
+  /** Run one offered classic tool for the current caller with checked arguments; throw on failure. */
+  invoke: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
+  /** Verify the caller with the backend before execute uses a worker; throw to refuse. */
+  admit?: (signal: AbortSignal) => Promise<void>;
+  /** Redact one string of an execute error before it is serialized. */
+  redact?: (text: string) => string;
+}
+
+export function createHybridTools({ catalogue, bindable = () => true, invoke, admit, redact = (text) => text }: HybridToolsOptions) {
+  const offered: ToolCatalogue = {
+    ...catalogue,
+    methods: catalogue.methods.filter((entry) =>
+      Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool)),
+  };
+  const toolByMethod = new Map(offered.methods.map((entry) => [entry.method, entry.tool]));
+  const results = new Map(offered.methods.map((entry) => [entry.tool, resultSchema(entry.signature)!]));
+  // The complete published schema of each offered tool, strict: unknown keys are refused.
+  const validators = new Map(offered.methods.map((entry) => [entry.tool, z.strictObject(MCP_TOOLS[entry.tool].input)]));
+  const searchInput = z.object(HYBRID_TOOLS.search.input);
+  const executeInput = z.object(HYBRID_TOOLS.execute.input);
+
+  function checkArgs(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+    const parsed = validators.get(tool)!.safeParse(args);
+    if (!parsed.success) throw new Error(`invalid arguments: ${describeIssues(parsed.error)}`);
+    return parsed.data;
+  }
+
+  /** The one result boundary: a host result reaches the guest only if it matches its declared type. */
+  function checkResult(tool: string, value: unknown): unknown {
+    const { name, schema } = results.get(tool)!;
+    const parsed = schema.safeParse(value);
+    if (parsed.success) return value; // unchanged, so fields beyond the declaration pass through
+    // Only the path is reported, never a value: values are backend data.
+    const at = parsed.error.issues[0]?.path.join(".");
+    throw new Error(`the result does not match ${name}${at ? ` at ${at}` : ""}`);
+  }
+
+  return {
+    search(args: unknown): CallToolResult {
+      const parsed = searchInput.safeParse(args ?? {});
+      if (!parsed.success) return toolError(`Invalid search arguments: ${describeIssues(parsed.error)}`);
+      const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
+      return { content: [{ type: "text", text: formatCatalogueSearch(result) }] };
+    },
+
+    async execute(args: unknown, signal?: AbortSignal): Promise<CallToolResult> {
+      const parsed = executeInput.safeParse(args ?? {});
+      if (!parsed.success) return toolError(`Invalid execute arguments: ${describeIssues(parsed.error)}`);
+      if (admit) {
+        const bounded = AbortSignal.any([AbortSignal.timeout(ADMISSION_TIMEOUT_MS), ...(signal ? [signal] : [])]);
+        try {
+          await admit(bounded);
+        } catch {
+          // Nothing ran. The reason is not echoed: it may carry backend text.
+          return toolError(JSON.stringify({ error: signal?.aborted ? "cancelled" : "not_admitted", message: "Memory Crystal could not verify this caller; nothing ran." }));
+        }
+      }
+      // Host calls run from worker messages, whose async context belongs to whichever request
+      // started that worker. Binding here gives every host call this caller's context.
+      const call = AsyncResource.bind(async (method: string, callArgs: Record<string, unknown>, ctx: { signal: AbortSignal }) => {
+        const tool = toolByMethod.get(method); // the allowlist, checked again at invocation
+        if (tool === undefined) throw new Error("not available on this server");
+        ctx.signal.throwIfAborted();
+        const checked = checkArgs(tool, callArgs);
+        return checkResult(tool, await hostCall.run({ signal: ctx.signal, route: MCP_TOOLS[tool].route }, () => invoke(tool, checked)));
+      });
+      const result = await getRunner().execute(parsed.data.code, {
+        host: { methods: [...toolByMethod.keys()], call },
+        signal,
+      });
+      return executeResult(result, redact);
+    },
+  };
+}
+
+/** Compact JSON for a result; never the stats, which ILL-1626 measures separately. Error strings are redacted one by one. */
+function executeResult(result: CodeModeResult, redact: (text: string) => string): CallToolResult {
+  if (!result.ok) {
+    const logs = result.logs.length > 0 ? { logs: result.logs.map(redact) } : {};
+    return toolError(JSON.stringify({ error: result.code, message: redact(result.error), ...logs }));
+  }
+  const logs = result.logs.length > 0 ? { logs: result.logs } : {};
+  if ("truncated" in result) {
+    return { content: [{ type: "text", text: JSON.stringify({ truncated: true, totalChars: result.totalChars, preview: result.preview, ...logs }) }] };
+  }
+  return { content: [{ type: "text", text: JSON.stringify({ result: result.value ?? null, ...logs }) }] };
+}
