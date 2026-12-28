@@ -18,13 +18,14 @@ export function readConfig(env = process.env) {
     throw new ConfigError(`PORT must be a free port from 1 to 65535, not one used inside the container (${Object.values(INTERNAL_PORTS).join(", ")}).`);
   }
   const dataDir = env.DATA_DIR || "/data";
+  const publicDomain = env.RAILWAY_PUBLIC_DOMAIN || env.RENDER_EXTERNAL_HOSTNAME || "";
   if (!isAbsolute(dataDir)) throw new ConfigError("DATA_DIR must be an absolute path.");
   return {
     apiKey,
     port,
     home: join(dataDir, "memorycrystal"),
     cacheDir: join(dataDir, "convex-backend"),
-    publicDomain: /^[A-Za-z0-9.-]{1,253}$/.test(env.RAILWAY_PUBLIC_DOMAIN ?? "") ? env.RAILWAY_PUBLIC_DOMAIN : null,
+    publicDomain: /^[A-Za-z0-9.-]{1,253}$/.test(publicDomain) ? publicDomain : null,
     toolMode: env.CRYSTAL_TOOL_MODE || null,
     // Set by the Dockerfile. Leftover run records are only cleared when a dead container proves their processes are gone.
     container: env.MEMORY_CRYSTAL_CONTAINER === "1",

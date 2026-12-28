@@ -1,4 +1,5 @@
 .git
 .railway
+render.yaml
 node_modules
 README.md
