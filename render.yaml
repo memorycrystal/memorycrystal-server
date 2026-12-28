@@ -1,0 +1,17 @@
+# One private Memory Crystal on Render: https://render.com/deploy?repo=https://github.com/memorycrystal/memorycrystal-server
+# The server keeps everything on its own disk, so it needs no separate database, storage bucket or AI key.
+services:
+  - type: web
+    name: memory-crystal
+    runtime: docker
+    # A service cannot move later. To choose oregon, ohio, virginia, frankfurt or singapore, add "region:" before the first deploy.
+    plan: 1c-2g # smaller plans have 512 MB of memory, which is not enough
+    healthCheckPath: /health
+    autoDeployTrigger: "off" # update when you choose to
+    disk: # a disk also keeps the service at one instance, which the database needs
+      name: memory-data
+      mountPath: /data
+      sizeGB: 5 # can grow later, but never shrink
+    envVars:
+      - key: MEMORY_CRYSTAL_API_KEY # the key your AI apps send; treat it like a password
+        generateValue: true

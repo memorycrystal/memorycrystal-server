@@ -24,6 +24,17 @@ To set it up by hand, or for several separate servers, use `.railway/railway.ts`
 
 Plan for about 1.5 GB of memory at peak; it settles near 0.8 GB. Use Railway's Hobby plan or higher: the Free plan's 0.5 GB of memory is not enough. Railway bills by use.
 
+## Deploy on Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/memorycrystal/memorycrystal-server)
+
+The button reads `render.yaml` and creates one web service with 2 GB of memory, a 5 GB disk at `/data`, a public address and a random `MEMORY_CRYSTAL_API_KEY`. The first deploy takes several minutes. You find the key under the service's **Environment** tab.
+
+- Render's free and 512 MB plans are too small, and the free plan has no disk.
+- The disk can grow later but not shrink, and the service cannot change region. To choose the region, copy this repository and add `region:` to `render.yaml` first.
+- Render stops the old version before it starts the new one, so expect a short interruption on each deploy.
+- The server does not use a Render Postgres, Supabase or storage bucket. Everything is on its own disk.
+
 ## Run it anywhere else
 
 Any Linux computer with Docker (x64 or arm64) works. The volume must be a local disk, not a network share.
@@ -53,18 +64,19 @@ Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYS
 
 - **The key is full access.** Anyone who has it can read, change and delete every memory. To replace it, change the variable and redeploy, then update your apps.
 - **One owner.** Everyone who uses the key shares one memory. Give each person or company their own deployment.
-- **Back up the volume.** Turn on Railway's volume backups. Deleting the volume deletes every memory.
+- **Back up the volume.** On Railway, turn on volume backups. Render takes a daily disk snapshot and keeps it for seven days, but [advises against restoring one for a database](https://render.com/docs/disks#restoring-a-custom-database), so treat it as a last resort. Deleting the volume deletes every memory.
 - Only the gateway is reachable from outside. The database's admin port and the search model listen inside the container only.
 
 ## Update
 
-Railway can redeploy when this repository changes. On its next start the server updates the database schema and keeps your memories. Take a volume backup first. Going back to an older version after an update is not supported.
+Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. On its next start the server updates the database schema and keeps your memories. On Railway, take a volume backup first. Going back to an older version after an update is not supported.
 
 ## What is not included yet
 
 - The web dashboard. Use your AI app's memory tools.
 - Automatic extraction of memories from raw chats, which needs an AI provider key. Memories your assistant saves on purpose, message search and recall all work.
 - Links to download stored files.
+- A built-in backup to storage outside your host.
 
 ## Troubleshooting
 
