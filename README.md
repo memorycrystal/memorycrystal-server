@@ -8,7 +8,9 @@ Your own private memory for AI assistants, in one container. Claude Code, Codex,
 
 ## Deploy on Railway
 
-Use the template. It creates the service, a volume at `/data`, a public address and a random `MEMORY_CRYSTAL_API_KEY`. The first deploy takes several minutes: it builds the container, downloads the database program and sets up the database. Later restarts are quick.
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/memory-crystal)
+
+The template creates the service, a volume at `/data`, a public address and a random `MEMORY_CRYSTAL_API_KEY`. The first deploy takes several minutes: it builds the container, downloads the database program and sets up the database. Later restarts are quick.
 
 To set it up by hand, or for several separate servers, use `.railway/railway.ts` (see the comments in it), or create a service from this repository with:
 
