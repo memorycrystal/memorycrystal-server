@@ -119,6 +119,10 @@ async function callMemoryCrystalApi<T>({ method = "POST", path, apiKey, body, si
     }
   }
 
+  if (response.status >= 500) {
+    const reason = response.headers.get("x-memory-crystal-failure");
+    console.error(`[memory-crystal] ${method} ${path.split("?")[0]} answered ${response.status}${reason ? `: ${reason}` : ""}`);
+  }
   if (!response.ok) {
     const message =
       typeof payload === "object" && payload !== null && "error" in payload

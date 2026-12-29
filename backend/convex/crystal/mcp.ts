@@ -5552,7 +5552,7 @@ export const embedMemory = internalAction({
       // Two saves of the same fact at the same moment do not see each other above, because neither vector is stored yet.
       // A private server looks once more now that this one is.
       if (!memory.knowledgeBaseId && localRecallTuning()) {
-        const nearDup = await checkAndMergeNearDuplicate(ctx, memory, vector, expectedEffectiveTextHash);
+        const nearDup = await checkAndMergeNearDuplicate(ctx, memory, vector, expectedEffectiveTextHash, { repeated: true });
         if (nearDup.merged) return { embedded: false, nearDupMergedInto: nearDup.canonicalId };
       }
     }

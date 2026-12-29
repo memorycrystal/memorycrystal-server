@@ -78,6 +78,7 @@ import type * as crystal_costBreaker from "../crystal/costBreaker.js";
 import type * as crystal_crypto from "../crystal/crypto.js";
 import type * as crystal_dashboard from "../crystal/dashboard.js";
 import type * as crystal_dashboardTotals from "../crystal/dashboardTotals.js";
+import type * as crystal_dashboardTotalsUpdate from "../crystal/dashboardTotalsUpdate.js";
 import type * as crystal_decay from "../crystal/decay.js";
 import type * as crystal_decayModel from "../crystal/decayModel.js";
 import type * as crystal_deviceAuth from "../crystal/deviceAuth.js";
@@ -328,6 +329,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/crypto": typeof crystal_crypto;
   "crystal/dashboard": typeof crystal_dashboard;
   "crystal/dashboardTotals": typeof crystal_dashboardTotals;
+  "crystal/dashboardTotalsUpdate": typeof crystal_dashboardTotalsUpdate;
   "crystal/decay": typeof crystal_decay;
   "crystal/decayModel": typeof crystal_decayModel;
   "crystal/deviceAuth": typeof crystal_deviceAuth;

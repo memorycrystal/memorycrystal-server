@@ -40,7 +40,7 @@ export function routeFor(path) {
 const FORWARDED = new Set(["accept", "content-type", "content-length", "last-event-id", "user-agent", "idempotency-key", "mcp-protocol-version", "mcp-session-id"]);
 const DROPPED_FROM_RESPONSE = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
-  "set-cookie", "server", "x-powered-by",
+  "set-cookie", "server", "x-powered-by", "x-memory-crystal-failure",
 ]);
 
 /** A new header set with only what the services need; cookies, forwarding headers and the owner's key are never passed on. */
@@ -121,7 +121,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
       // An unexpected error carries a stack trace with paths on this server. It is in the log; the client gets none of it.
       if (answer.statusCode === 500 && target === "site") {
         answer.resume();
-        console.error(`[gateway] ${req.method} ${path} answered 500`);
+        console.error(`[gateway] ${req.method} ${path} answered 500: ${answer.headers["x-memory-crystal-failure"] ?? "no reason given"}`);
         return send(500, { error: "The memory service had an unexpected error. The server log has the details." });
       }
       res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))), ...PRIVATE });

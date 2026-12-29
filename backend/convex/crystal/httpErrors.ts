@@ -44,6 +44,8 @@ const KNOWN_FAILURES: Array<[RegExp, number, string]> = [
   [/Knowledge-base lifecycle job not found/, 404, "Lifecycle job not found"],
   [/Knowledge base is archived/, 409, "Knowledge base is archived"],
   [/kb-write-admission:/, 409, "This knowledge base is being changed by another operation. Try again shortly."],
+  [/changed while this mutation was being run|OptimisticConcurrencyControlFailure|execution timed out|too many concurrent|ExpiredInQueue/i,
+    503, "The server is busy with other requests. Try again in a few seconds."],
   [/InvalidCursor|Failed to parse cursor|invalid[ _]cursor/i, 400, "Invalid cursor. Use the cursor from the previous page, or none for the first page."],
 ];
 
@@ -65,5 +67,16 @@ export function errorResponse(error: unknown): Response {
   }
   console.error("[http] request failed:", message);
   const field = invalidArgumentField(message);
-  return field ? jsonError(`Invalid value for ${field}`, 400) : jsonError("Internal server error", 500);
+  if (field) return jsonError(`Invalid value for ${field}`, 400);
+  const answer = jsonError("Internal server error", 500);
+  // A private server's owner reads the container log, which has no function logs. The gateway and the tool bridge
+  // write this reason there. The gateway does not pass it on.
+  if (process.env.CRYSTAL_BACKEND === "local") answer.headers.set(FAILURE_REASON_HEADER, failureReason(message));
+  return answer;
 }
+
+export const FAILURE_REASON_HEADER = "x-memory-crystal-failure";
+
+/** The first line of an error, in plain characters. */
+const failureReason = (message: string): string =>
+  message.split("\n")[0].replace(/[^\x20-\x7e]/g, "?").slice(0, 300);

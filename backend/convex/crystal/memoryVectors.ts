@@ -379,6 +379,8 @@ export async function vectorSearchMemoryIds(
     knowledgeBaseId?: Id<"knowledgeBases">;
     excludeKnowledgeBase?: boolean;
     expandForFilters?: boolean;
+    /** Leaves out hits below this score before their rows are read. */
+    minScore?: number;
   },
 ): Promise<MemoryVectorHit[]> {
   assertMemoryVector(args.vector);
@@ -393,7 +395,7 @@ export async function vectorSearchMemoryIds(
     : args.excludeKnowledgeBase
       ? (q: any) => conversationVectorFilter(q, args.userId!)
       : (q: any) => q.eq("userId", args.userId);
-  const raw = await ctx.vectorSearch(
+  const found = await ctx.vectorSearch(
     "crystalMemoryEmbeddings",
     "by_embedding",
     {
@@ -402,6 +404,8 @@ export async function vectorSearchMemoryIds(
       filter,
     },
   );
+  const { minScore } = args;
+  const raw = minScore === undefined ? found : found.filter((hit: any) => hit._score >= minScore);
 
   const hits: MemoryVectorHit[] = [];
   for (let index = 0; index < raw.length; index += MEMORY_VECTOR_READ_BATCH) {

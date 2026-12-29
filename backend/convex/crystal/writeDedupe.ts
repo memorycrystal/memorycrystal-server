@@ -336,6 +336,8 @@ export async function checkAndMergeNearDuplicate(
   },
   vector: number[],
   expectedEffectiveTextHash: string,
+  /** A repeated check records only a merge: its first run has recorded the miss. */
+  options: { repeated?: boolean } = {},
 ): Promise<{ merged: boolean; canonicalId?: string; score?: number }> {
   const config = parseNearDedupeConfig(
     typeof process !== "undefined" ? (process.env as any) : {},
@@ -347,6 +349,7 @@ export async function checkAndMergeNearDuplicate(
     outcome: "hit" | "miss",
     details: { reason?: string; canonicalId?: Id<"crystalMemories">; score?: number } = {},
   ) => {
+    if (options.repeated && outcome === "miss") return;
     await ctx.runMutation(internal.crystal.writeDedupe.recordNearDedupeOutcome, {
       userId: memory.userId,
       channel: memory.channel,
@@ -370,9 +373,10 @@ export async function checkAndMergeNearDuplicate(
     vector,
     limit: NEIGHBOR_LIMIT,
     userId: memory.userId,
+    minScore: config.threshold,
   });
   const qualifying = hits.filter(
-    (hit) => String(hit.memoryId) !== String(memory._id) && hit.score >= config.threshold,
+    (hit) => String(hit.memoryId) !== String(memory._id),
   );
   if (qualifying.length === 0) {
     await recordOutcome("miss", { reason: "below_threshold" });
