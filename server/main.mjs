@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { assertPinnedDigest, checkModelName, checkOllama, DEFAULT_OLLAMA_MODEL } from "../local/src/cli/ollama.mjs";
 import { ensureConvexBackend } from "../local/src/convex-backend/index.mjs";
 import { acquireFileLock } from "../local/src/convex-backend/lock.mjs";
+import { removeTree } from "../local/src/convex-backend/remove-tree.mjs";
 import { HOME_LAYOUT, initLocalMemoryCrystal } from "../local/src/local/init.mjs";
 import { ConfigError, INTERNAL_PORTS, readConfig } from "./config.mjs";
 import { createGateway } from "./gateway.mjs";
@@ -113,8 +114,9 @@ async function start(config, state) {
     LLAMA_ARG_THREADS: "1",
   }, isModelNoise);
   if (config.container) {
-    const cleared = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), acquireFileLock);
-    if (cleared.length > 0) log("The last container did not stop cleanly; cleared its run record. Memories are untouched.");
+    const { cleared, left } = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), { acquireFileLock, removeTree });
+    if (left.length > 0) log(`Could not delete the temporary files of an earlier run (${left.join(", ")}). They only use disk space.`);
+    if (cleared.length + left.length > 0) log("The last container did not stop cleanly; cleared its run record. Memories are untouched.");
   }
   log("Preparing the database program");
   const { binaryPath } = await databaseProgram(config.cacheDir);

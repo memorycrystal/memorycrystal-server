@@ -56,4 +56,4 @@ COPY --from=app /app /app
 WORKDIR /app
 ENV NODE_ENV=production MEMORY_CRYSTAL_CONTAINER=1
 EXPOSE 8080
-ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/app/entrypoint.sh"]
