@@ -7,6 +7,8 @@ import { renderPage } from "./page.mjs";
 
 export const MAX_BODY_BYTES = 20 * 1024 * 1024; // the backend's own limit for one HTTP request
 const UPSTREAM_IDLE_MS = 120_000;
+/** Hosting proxies reuse idle connections. Node closes one after 5 s by default, and a request sent at that moment is lost as a 502. */
+const KEEP_ALIVE_MS = 120_000;
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
 /** Every backend route a client may use. Billing, sign-in, telemetry and email routes, and those that return loopback URLs, are left out. */
@@ -115,6 +117,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     req.on("error", () => upstream.destroy());
     req.pipe(upstream);
   });
+  server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = 30_000;
   server.requestTimeout = 300_000;
   return server;

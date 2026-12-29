@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { request } from "node:http";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { assertPinnedDigest, checkModelName, checkOllama, DEFAULT_OLLAMA_MODEL } from "../local/src/cli/ollama.mjs";
@@ -28,9 +29,18 @@ let backend = null;
 let server = null;
 let shutdown = null;
 
+/** The model logs about ten lines for every text, which buries everything else. Failed requests and other messages stay. */
+const isModelNoise = (line) => /^(slot |srv )|^\[GIN\].*\| 200 \|/.test(line);
+
 /** Starts a service with only the environment it needs: never the owner's key. An exit nobody asked for ends the whole server. */
-function startChild(name, command, args, env) {
-  const child = spawn(command, args, { stdio: ["ignore", "inherit", "inherit"], env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+function startChild(name, command, args, env, isNoise = null) {
+  const output = isNoise ? "pipe" : "inherit";
+  const child = spawn(command, args, { stdio: ["ignore", output, output], env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+  if (isNoise) {
+    for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+      createInterface({ input: from }).on("line", (line) => { if (!isNoise(line)) to.write(`${line}\n`); });
+    }
+  }
   const exited = new Promise((resolve) => {
     child.once("error", (error) => resolve(error.message));
     child.once("exit", (code, signal) => resolve(`code ${code}, signal ${signal}`));
@@ -101,7 +111,7 @@ async function start(config, state) {
     // Without this the model starts a thread per CPU of the host (48 on Railway), and one short embedding takes most of a minute.
     // Several threads wait for each other by spinning: on a busy shared host four of them used ten times the CPU and were slower.
     LLAMA_ARG_THREADS: "1",
-  });
+  }, isModelNoise);
   if (config.container) {
     const cleared = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), acquireFileLock);
     if (cleared.length > 0) log("The last container did not stop cleanly; cleared its run record. Memories are untouched.");

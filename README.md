@@ -24,6 +24,8 @@ To set it up by hand, or for several separate servers, use `.railway/railway.ts`
 
 Plan for about 1.5 GB of memory at peak; it settles near 0.8 GB. Use Railway's Hobby plan or higher: the Free plan's 0.5 GB of memory is not enough. Railway bills by use.
 
+If recalls regularly take longer than a second, the computer Railway chose is probably busy. Choose another region in the service's **Settings**. Railway moves the volume with the service.
+
 ## Deploy on Render
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/memorycrystal/memorycrystal-server)
