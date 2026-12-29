@@ -4,7 +4,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { request } from "node:http";
-import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -20,7 +19,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OLLAMA_ROOT = "/opt/ollama";
 /** The model a new server starts with. It never changes afterwards: stored vectors only compare with the model that made them. */
 const NEW_SERVER_MODEL = "embeddinggemma:300m-qat-q8_0";
-const MAX_MODEL_THREADS = 4;
 const OLLAMA_URL = `http://127.0.0.1:${INTERNAL_PORTS.ollama}`;
 const log = (message) => console.log(`[memory-crystal] ${message}`);
 
@@ -101,7 +99,8 @@ async function start(config, state) {
     OLLAMA_HOST: `127.0.0.1:${INTERNAL_PORTS.ollama}`, OLLAMA_MODELS: join(OLLAMA_ROOT, "models"),
     OLLAMA_NO_CLOUD: "1", OLLAMA_NOPRUNE: "1", OLLAMA_NUM_PARALLEL: "1", OLLAMA_MAX_LOADED_MODELS: "1",
     // Without this the model starts a thread per CPU of the host (48 on Railway), and one short embedding takes most of a minute.
-    LLAMA_ARG_THREADS: String(Math.min(MAX_MODEL_THREADS, availableParallelism())),
+    // Several threads wait for each other by spinning: on a busy shared host four of them used ten times the CPU and were slower.
+    LLAMA_ARG_THREADS: "1",
   });
   if (config.container) {
     const cleared = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), acquireFileLock);
