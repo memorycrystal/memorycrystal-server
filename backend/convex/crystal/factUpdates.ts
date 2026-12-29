@@ -8,13 +8,14 @@
  */
 import { STOPWORDS } from "./recallEngine/queryAnalysis";
 
-const CHANGE = /\b(?:(?:has |have |was |were |is |are |been )?(?:changed|moved|switched|replaced|renamed|updated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended)|no longer|not anymore|any ?more|instead of|as of|from now on|now|new|taken over|took over|takes over)\b/i;
+const CHANGE = /\b(?:(?:has |have |was |were |is |are |been )?(?:changed|moved|switched|replaced|renamed|updated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended|cancell?ed|discontinued|stopped|ended|dropped|rebranded)|became|becomes|replac(?:es|ing)|no more|after the (?:rebrand|move|merger|switch|migration)|no longer|not anymore|any ?more|instead of|as of|from now on|now|new|taken over|took over|takes over)\b/i;
 
 /** Words that say that something changed, or when. They are not the subject. */
 const NOT_SUBJECT = new Set([
   "new", "now", "change", "changed", "moved", "move", "switched", "replaced", "renamed", "updated", "update", "rescheduled",
   "postponed", "relocated", "raised", "lowered", "increased", "reduced", "extended", "longer", "instead", "anymore",
-  "current", "latest", "old", "previous", "note", "info", "details",
+  "current", "latest", "old", "previous", "note", "info", "details", "became", "becomes", "replaces", "replacing", "cancelled",
+  "canceled", "discontinued", "stopped", "ended", "dropped", "more",
 ]);
 
 /** The share of the shorter title's words, or of the older text's words, that the newer memory must also have. */
@@ -51,8 +52,38 @@ function share(of: Set<string>, within: Set<string>): number {
   return found / of.size;
 }
 
+/** What an update says is over: "no longer X", "replacing X", "instead of X", "not X any more", "since X left". */
+const OLD_VALUE = [
+  /\b(?:no longer|replac(?:es|ed|ing)|instead of|rather than)\s+([^.,;:!?()\n]+)/gi,
+  /\bnot\s+([^.,;:!?()\n]+?)\s+any ?more\b/gi,
+  /\bsince\s+([^.,;:!?()\n]+?)\s+(?:left|quit|retired|resigned)\b/gi,
+];
+
+/** An old value is a name or a few words. What follows it is the rest of the sentence. */
+const OLD_VALUE_WORDS = 3;
+
+/**
+ * True when the newer text names the older memory's value as over, and the rest of the older memory is about the same
+ * thing: "Pieter Hoek became CEO of Morvant, replacing Lucia Brandt" after "The CEO of Morvant is Lucia Brandt". The
+ * titles do not have to match, because the old value already ties the two together.
+ */
+function namesOldValueOf(newer: DatedText, older: DatedText): boolean {
+  if (newer.text.length > MAX_UPDATE_CHARS || older.text.length > MAX_UPDATE_CHARS) return false;
+  const newerText = `${newer.title}\n${newer.text}`;
+  const olderWords = subjectWords(older.text);
+  return OLD_VALUE.some((cue) => [...newerText.matchAll(cue)].some(([, clause]) => {
+    const value = [...subjectWords(clause)].slice(0, OLD_VALUE_WORDS);
+    if (value.length === 0 || share(new Set(value), olderWords) < 0.5) return false;
+    const rest = new Set([...olderWords].filter((word) => !value.includes(word)));
+    const newerWords = subjectWords(newerText);
+    return [...rest].filter((word) => newerWords.has(word)).length >= 2 && share(rest, newerWords) >= SAME_SUBJECT;
+  }));
+}
+
 /** True when `newer` reads as an update of `older`. The caller has checked that it is the newer one. */
 export function readsAsUpdateOf(newer: DatedText, older: DatedText): boolean {
+  if (sameWordsReordered(newer.text, older.text)) return false;
+  if (namesOldValueOf(newer, older)) return true;
   const changed = changeStatements(newer);
   if (changed.size === 0) return false;
   const newerTitle = subjectWords(newer.title);
@@ -80,12 +111,40 @@ function nameDifferentSubjects(a: DatedText, b: DatedText): boolean {
 
 /** True when `newer` can stand in for `older` in an answer: an update of it that is about the same subject. */
 export function replacesInRecall(newer: DatedText, older: DatedText): boolean {
-  return readsAsUpdateOf(newer, older) && !nameDifferentSubjects(newer, older);
+  return readsAsUpdateOf(newer, older) && (namesOldValueOf(newer, older) || !nameDifferentSubjects(newer, older));
 }
 
-/** True when both titles name the same subject, in any order and apart from words such as "new" and "updated". */
-export function sameTitleSubject(a: DatedText, b: DatedText): boolean {
-  const left = subjectWords(a.title);
-  const right = subjectWords(b.title);
-  return left.size > 0 && left.size === right.size && [...left].every((word) => right.has(word));
+const wordsOf = (text: string): string[] => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** "From Ana to Ben" and "from Ben to Ana" are two facts, not two versions of one. */
+function sameWordsReordered(a: string, b: string): boolean {
+  const left = wordsOf(a);
+  const right = wordsOf(b);
+  return left.length === right.length && left.join(" ") !== right.join(" ") &&
+    [...left].sort().join(" ") === [...right].sort().join(" ");
+}
+
+const NEGATION = new Set(["not", "never", "no", "t", "cannot"]);
+
+/** True when one text only adds words to the other: "does not want calls" and "does not usually want calls" can both hold. */
+function onlyAddsWords(newer: string, older: string): boolean {
+  if (CHANGE.test(newer)) return false;
+  const [short, long] = [wordsOf(newer), wordsOf(older)].sort((left, right) => left.length - right.length);
+  let position = 0;
+  const added = long.filter((word) => {
+    if (word !== short[position]) return true;
+    position += 1;
+    return false;
+  });
+  return position === short.length && added.length > 0 && !added.some((word) => NEGATION.has(word));
+}
+
+/**
+ * True when both titles name the same subject, apart from words such as "new" and "updated", and the newer text gives it
+ * another value. Titles and texts with the same words in another order state different facts.
+ */
+export function newVersionByTitle(newer: DatedText, older: DatedText): boolean {
+  const subject = [...subjectWords(newer.title)].join(" ");
+  return subject !== "" && subject === [...subjectWords(older.title)].join(" ") &&
+    !sameWordsReordered(newer.text, older.text) && !onlyAddsWords(newer.text, older.text);
 }

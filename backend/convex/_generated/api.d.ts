@@ -238,6 +238,7 @@ import type * as crystal_userProfiles from "../crystal/userProfiles.js";
 import type * as crystal_vectorlessSweep from "../crystal/vectorlessSweep.js";
 import type * as crystal_verbatimWindowMigration from "../crystal/verbatimWindowMigration.js";
 import type * as crystal_wake from "../crystal/wake.js";
+import type * as crystal_wakeGuide from "../crystal/wakeGuide.js";
 import type * as crystal_writeConflicts from "../crystal/writeConflicts.js";
 import type * as crystal_writeDedupe from "../crystal/writeDedupe.js";
 import type * as crystal_writeInput from "../crystal/writeInput.js";
@@ -487,6 +488,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/vectorlessSweep": typeof crystal_vectorlessSweep;
   "crystal/verbatimWindowMigration": typeof crystal_verbatimWindowMigration;
   "crystal/wake": typeof crystal_wake;
+  "crystal/wakeGuide": typeof crystal_wakeGuide;
   "crystal/writeConflicts": typeof crystal_writeConflicts;
   "crystal/writeDedupe": typeof crystal_writeDedupe;
   "crystal/writeInput": typeof crystal_writeInput;

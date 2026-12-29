@@ -262,7 +262,7 @@ type GetMemoryArgs = {
   /** The memory ID to fetch (minLength 1) */ memoryId: string;
   /** Channel or peer scope for visibility enforcement */ channel?: string;
   /** Agent identifier for knowledge-base visibility */ agentId?: string;
-  /** Project store ID for repo-scoped recall */ projectId?: string;
+  /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
@@ -302,7 +302,7 @@ type PreflightArgs = {
   /** Filter recall to a channel or peer scope */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility */ agentId?: string;
-  /** Project store ID for repo-scoped preflight */ projectId?: string;
+  /** Project name or ID, spelled the same way each time. Rules of other projects are left out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
@@ -335,7 +335,7 @@ type RecallArgs = {
   /** Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
-  /** Project store ID for repo-scoped recall */ projectId?: string;
+  /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
   /** Opt-in. When true and a sessionKey is supplied, restrict recall to memories from that session. Off by default. */ scopeToSession?: boolean;
 };
@@ -363,13 +363,13 @@ type RememberArgs = {
   /** Memory content, at most 50,000 characters (maxLength 50000) */ content: string;
   /** Memory store */ store: "sensory" | "episodic" | "semantic" | "procedural" | "prospective";
   /** Memory category */ category: "decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation";
-  /** Tags for the memory */ tags?: string[];
+  /** Tags for the memory: at most 50, each up to 100 characters */ tags?: string[];
   /** Confidence score 0-1 (min 0, max 1) */ confidence?: number;
   /** Emotional valence -1 to 1 (min -1, max 1) */ valence?: number;
   /** Arousal level 0-1 (min 0, max 1) */ arousal?: number;
   /** Channel or peer scope. A memory saved with a channel is found only by calls that pass the same channel; leave it out to find the memory everywhere */ channel?: string;
   /** Agent/profile identifier to store in metadata */ agentId?: string;
-  /** Project store ID for repo-scoped memory */ projectId?: string;
+  /** Project name or ID, spelled the same way each time. Recall for other projects leaves this memory out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
@@ -471,7 +471,7 @@ type WhatDoIKnowArgs = {
   /** Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
-  /** Project store ID for repo-scoped recall */ projectId?: string;
+  /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
@@ -484,7 +484,7 @@ type WhyDidWeArgs = {
   /** Filter recall to a channel or peer scope */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for knowledge-base visibility */ agentId?: string;
-  /** Project store ID for repo-scoped recall */ projectId?: string;
+  /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {

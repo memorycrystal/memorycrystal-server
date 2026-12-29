@@ -188,19 +188,36 @@ export function recallFiltersApplied(state: RecallRuntime): string[] {
   ];
 }
 
+/**
+ * Coverage of the ranked memories. Without a strong result, a long list is mostly near misses, so a local profile may
+ * return only the first few. A filter lifts that limit, because the caller then wants what it selects.
+ */
+function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any[], filtersApplied: string[]) {
+  const localTuning = localRecallTuning();
+  const diagnose = (rows: any[]) => buildCoverageDiagnostics(rows, messageMatches, {
+    recallIntent: state.request.recallIntent,
+    requestedLimit: state.request.limit,
+    query: state.request.query,
+    localTuning,
+  });
+  const coverage = diagnose(ranked);
+  const limit = localTuning?.weakResultLimit;
+  const filtered = filtersApplied.some((name) => name !== "channel" && name !== "sessionKey");
+  if (limit === undefined || coverage.quality !== "weak" || filtered) return { memories: ranked, coverage };
+  let own = 0;
+  const memories = ranked.filter((memory) => memory.knowledgeBaseId || ++own <= limit);
+  return { memories, coverage: memories.length < ranked.length ? diagnose(memories) : coverage };
+}
+
 export function buildRecallHttpBody(
   state: RecallRuntime,
-  memories: any[],
+  ranked: any[],
   assetContexts: any[],
   filteredMessageMatches: any[],
   shapedCount: number,
 ): Record<string, unknown> {
-  const coverage = buildCoverageDiagnostics(memories, filteredMessageMatches, {
-    recallIntent: state.request.recallIntent,
-    requestedLimit: state.request.limit,
-    query: state.request.query,
-    localTuning: localRecallTuning(),
-  });
+  const filtersApplied = recallFiltersApplied(state);
+  const { memories, coverage } = capWeakResults(state, ranked, filteredMessageMatches, filtersApplied);
   const promotionCandidates = buildPromotionCandidates(memories, filteredMessageMatches, {
     recallIntent: state.request.recallIntent,
     query: state.request.query,
@@ -217,13 +234,13 @@ export function buildRecallHttpBody(
     ...(degradation ? { degradation } : {}),
     retrieval: {
       requestedLimit: state.request.limit,
-      finalHits: shapedCount,
+      finalHits: shapedCount - (ranked.length - memories.length),
       assetContexts: assetContexts.length,
       messageMatches: filteredMessageMatches.length,
       messageMatchesAvailable: state.messageMatchesAvailable ?? 0,
       ...(state.messageScan ? { messageScan: state.messageScan } : {}),
       starved: false,
-      filtersApplied: recallFiltersApplied(state),
+      filtersApplied,
       ...(state.earlyReturn ? { earlyReturn: true as const } : {}),
     },
     diagnostics: {

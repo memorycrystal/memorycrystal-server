@@ -1,7 +1,7 @@
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
-import { replacesInRecall, sameTitleSubject } from "./factUpdates";
+import { replacesInRecall, newVersionByTitle } from "./factUpdates";
 import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
 import { scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
@@ -1345,14 +1345,14 @@ const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title,
 
 /** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
 function versionsOfOneFact(a: RecallRankingCandidate, b: RecallRankingCandidate, now: number): boolean {
-  if (sameTitleSubject(textOf(a), textOf(b))) return true;
   const [older, newer] = (a.createdAt ?? now) <= (b.createdAt ?? now) ? [a, b] : [b, a];
-  return replacesInRecall(textOf(newer), textOf(older));
+  return newVersionByTitle(textOf(newer), textOf(older)) || replacesInRecall(textOf(newer), textOf(older));
 }
 
 /**
  * Puts a memory that reads as an update of an older one directly above it, and marks the older one. The question often
- * repeats the older wording, so the older memory scores higher on its own. Only a close pair changes places.
+ * repeats the older wording, so the older memory scores higher on its own. Only a close pair changes places; the mark does
+ * not depend on the distance.
  */
 function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number): void {
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
@@ -1362,9 +1362,9 @@ function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], 
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
       if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "")) continue;
-      if (older.rankScore - newer.rankScore > gapLimit || !replacesInRecall(textOf(newer), textOf(older))) continue;
+      if (!replacesInRecall(textOf(newer), textOf(older))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
-      if (newer.rankScore > older.rankScore) continue;
+      if (newer.rankScore > older.rankScore || older.rankScore - newer.rankScore > gapLimit) continue;
       newer.rankScore = older.rankScore + 0.001;
       newer.scoreValue = mapRecallRankScoreToClientScore(newer.rankScore);
     }

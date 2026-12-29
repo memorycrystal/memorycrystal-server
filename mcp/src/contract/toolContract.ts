@@ -166,13 +166,15 @@ export function trimRememberResponse<T>(response: T): T {
 
 // Clients use these to decide which calls need the user's approval.
 const READS = { readOnlyHint: true, openWorldHint: false };
+/** Overwrites, archives or opens up something that exists. */
+const CHANGES = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 const ADDS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
 const scopeFields = {
   channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included"),
   sessionKey: z.string().optional().describe("Session key for transcript-aware recall"),
   agentId: z.string().optional().describe("Agent identifier for scoped KB visibility and source-role ranking"),
-  projectId: z.string().optional().describe("Project store ID for repo-scoped recall"),
+  projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Memories of other projects are left out"),
   repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
 };
 
@@ -215,13 +217,13 @@ export const crystal_remember: ToolContract = {
     content: z.string().max(50000).describe("Memory content, at most 50,000 characters"),
     store: z.enum(memoryStores).describe("Memory store"),
     category: z.enum(memoryCategories).describe("Memory category"),
-    tags: z.array(z.string()).optional().describe("Tags for the memory"),
+    tags: z.array(z.string()).optional().describe("Tags for the memory: at most 50, each up to 100 characters"),
     confidence: z.number().min(0).max(1).optional().describe("Confidence score 0-1"),
     valence: z.number().min(-1).max(1).optional().describe("Emotional valence -1 to 1"),
     arousal: z.number().min(0).max(1).optional().describe("Arousal level 0-1"),
     channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is found only by calls that pass the same channel; leave it out to find the memory everywhere"),
     agentId: z.string().optional().describe("Agent/profile identifier to store in metadata"),
-    projectId: z.string().optional().describe("Project store ID for repo-scoped memory"),
+    projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Recall for other projects leaves this memory out"),
     repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
   },
 };
@@ -233,6 +235,7 @@ export const crystal_update: ToolContract = {
     "Update an existing Memory Crystal memory in place. Use for correcting or enriching the same memory without creating a replacement. A title, content, metadata, tags or actionTriggers value containing a redaction placeholder such as [REDACTED] (as returned by memory reads) is refused with 409 redacted_content_write when the stored field holds a secret, so a read-modify-write cannot overwrite it; set allowRedactedContent: true to write the placeholder deliberately.",
   route: { method: "POST", path: "/api/mcp/update" },
   trimmer: "none",
+  annotations: CHANGES,
   input: {
     memoryId: z.string().min(1).describe("Memory ID to update"),
     title: z.string().optional().describe("Updated title"),
@@ -263,6 +266,7 @@ export const crystal_supersede: ToolContract = {
     "Atomically replace a stale or incorrect memory with a successor. The old memory is archived and linked to the new memory. A title, content, metadata, tags or actionTriggers value containing a redaction placeholder such as [REDACTED] (as returned by memory reads) is refused with 409 redacted_content_write when the old memory stores a secret in that field, so a read-modify-write cannot overwrite it; set allowRedactedContent: true to write the placeholder deliberately.",
   route: { method: "POST", path: "/api/mcp/supersede" },
   trimmer: "none",
+  annotations: CHANGES,
   input: {
     oldMemoryId: z.string().min(1).describe("Memory ID to replace"),
     title: z.string().min(5).max(500).describe("Successor memory title"),
@@ -357,7 +361,7 @@ export const crystal_why_did_we: ToolContract = {
     channel: z.string().optional().describe("Filter recall to a channel or peer scope"),
     sessionKey: z.string().optional().describe("Session key for transcript-aware recall"),
     agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility"),
-    projectId: z.string().optional().describe("Project store ID for repo-scoped recall"),
+    projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Memories of other projects are left out"),
     repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
   },
 };
@@ -438,7 +442,7 @@ export const crystal_preflight: ToolContract = {
     channel: z.string().optional().describe("Filter recall to a channel or peer scope"),
     sessionKey: z.string().optional().describe("Session key for transcript-aware recall"),
     agentId: z.string().optional().describe("Agent identifier for scoped KB visibility"),
-    projectId: z.string().optional().describe("Project store ID for repo-scoped preflight"),
+    projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Rules of other projects are left out"),
     repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
   },
 };
@@ -468,7 +472,7 @@ export const crystal_get_memory: ToolContract = {
     memoryId: z.string().min(1).describe("The memory ID to fetch"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
     agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility"),
-    projectId: z.string().optional().describe("Project store ID for repo-scoped recall"),
+    projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Memories of other projects are left out"),
     repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
   },
 };
@@ -555,6 +559,7 @@ export const crystal_set_knowledge_base_access: ToolContract = {
   description: "Assign or remove an agent, close a KB, or explicitly open it to every agent. add/remove use agentId or derive it from channel.",
   route: { method: "PATCH", path: "/api/knowledge-bases/:id" },
   trimmer: "none",
+  annotations: CHANGES,
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name"),

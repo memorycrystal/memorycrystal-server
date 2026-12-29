@@ -1,5 +1,4 @@
 import { prepareProjectIdentity } from "../projectIdentity";
-import { normalizeProjectId } from "./sourceRole";
 import { classifyRecallIntent } from "../recallRanking";
 import { resolveKnowledgeBaseAgentId } from "../knowledgeBases";
 import { clampActionRecallLimit, clampHttpRecallLimit, normalizeTagList, resolveDefaultLimit } from "./limits";
@@ -10,6 +9,7 @@ import {
   normalizeRecallMessageFields,
   normalizeProjectContext,
   optionalStringList,
+  requestProjectId,
   requestQuery,
   requestTimeWindow,
 } from "./httpFields";
@@ -27,7 +27,8 @@ export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeRes
   const requestedStores = Array.isArray(body?.stores) ? body.stores.map(String) : undefined;
   const requestedCategories = Array.isArray(body?.categories) ? body.categories.map(String) : undefined;
   const agentId = typeof body?.agentId === "string" ? body.agentId.trim() : "";
-  const { projectId, repoSlug } = await normalizeProjectContext(body?.projectId, body?.repoSlug);
+  const explicitProjectId = await requestProjectId(body?.projectId);
+  const { projectId, repoSlug } = await normalizeProjectContext(explicitProjectId, body?.repoSlug);
   const request = httpRecallRequest({
     body,
     query,
@@ -41,6 +42,7 @@ export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeRes
     requestedStores,
     requestedCategories,
     agentId,
+    explicitProjectId,
     projectId,
     repoSlug,
   });
@@ -61,6 +63,7 @@ function httpRecallRequest(input: {
   requestedStores?: string[];
   requestedCategories?: string[];
   agentId: string;
+  explicitProjectId?: string;
   projectId?: string;
   repoSlug?: string;
 }): NormalizedRecallRequest {
@@ -68,7 +71,7 @@ function httpRecallRequest(input: {
   const maxContentChars = normalizeMaxContentChars(input.body?.maxContentChars);
   return {
     ...normalizeRecallMessageFields(input.body),
-    messageProject: { projectId: normalizeProjectId(input.body?.projectId), repoSlug: input.repoSlug },
+    messageProject: { projectId: input.explicitProjectId, repoSlug: input.repoSlug },
     query: input.query,
     limit: input.limit,
     ...(maxContentChars !== undefined ? { maxContentChars } : {}),

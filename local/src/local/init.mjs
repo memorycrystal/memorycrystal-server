@@ -28,6 +28,8 @@ export const LOCAL_RUNTIME_ENV = {
   MC_RECALL_ACCESS_FRESHNESS_MS: "30000",
   MC_COST_BREAKER_ENABLED: "0",
 };
+/** Unlike `deploymentEnv`, these may change between starts: `runtimeEnv` is not stored, only applied at each init. */
+const RUNTIME_ENV_NAMES = ["CRYSTAL_AUTOMATIC_CAPTURE", "CRYSTAL_TOOL_MODE"];
 const DEFAULTS = { port: 3210, sitePort: 3211, deployTimeoutMs: 600_000, lockTimeoutMs: 1_000, indexTimeoutMs: 120_000 };
 
 function settingsFrom(options) {
@@ -39,6 +41,9 @@ function settingsFrom(options) {
   if (typeof options.binaryPath !== "string" || !isAbsolute(options.binaryPath)) throw fail("INVALID_OPTIONS", "binaryPath must be an absolute path");
   if (options.deploymentEnv !== undefined && !validDeploymentEnv(options.deploymentEnv)) {
     throw fail("INVALID_OPTIONS", `deploymentEnv may only set ${DEPLOYMENT_ENV_NAMES.join(", ")}, each to a non-empty string`);
+  }
+  if (Object.entries(options.runtimeEnv ?? {}).some(([name, value]) => !RUNTIME_ENV_NAMES.includes(name) || typeof value !== "string" || value === "")) {
+    throw fail("INVALID_OPTIONS", `runtimeEnv may only set ${RUNTIME_ENV_NAMES.join(", ")}, each to a non-empty string`);
   }
   return settings;
 }
@@ -118,7 +123,7 @@ export async function initLocalMemoryCrystal(options = {}) {
     const { backend, adminKey } = await startBackend(home, instance, options);
     let result;
     try {
-      await setDeploymentEnv(instance.port, adminKey, { ...LOCAL_RUNTIME_ENV, ...deploymentEnv }, signal);
+      await setDeploymentEnv(instance.port, adminKey, { ...LOCAL_RUNTIME_ENV, ...options.runtimeEnv, ...deploymentEnv }, signal);
       const deploy = previous?.fingerprint !== artifact.fingerprint;
       if (deploy) {
         await clearDeployed(home); // an upgrade that stops past this point is not complete; start refuses and init deploys again

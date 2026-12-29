@@ -30,8 +30,9 @@ let backend = null;
 let server = null;
 let shutdown = null;
 
-/** The model logs about ten lines for every text, which buries everything else. Failed requests and other messages stay. */
-const isModelNoise = (line) => /^(slot |srv )|^\[GIN\].*\| 200 \|/.test(line);
+/** The model logs dozens of lines at each start and ten more for every text, which buries everything else. Only trouble is kept. */
+const isModelNoise = (line) => /^\[GIN\].*\| 200 \|/.test(line) ||
+  !/^\[GIN\]|level=(?:WARN|ERROR|FATAL)|\b(?:error|panic|fatal|fail(?:ed|ure)?|killed|out of memory|unable)\b/i.test(line);
 
 /** Starts a service with only the environment it needs: never the owner's key. An exit nobody asked for ends the whole server. */
 function startChild(name, command, args, env, isNoise = null) {
@@ -137,6 +138,8 @@ async function start(config, state) {
       CRYSTAL_EMBEDDING_PROFILE: "local-ollama", CRYSTAL_OLLAMA_URL: OLLAMA_URL,
       CRYSTAL_OLLAMA_EMBEDDING_MODEL: model, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest,
     },
+    // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
+    runtimeEnv: { CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic" },
   });
   backend = result.backend;
   backend.exited.then(({ expected, code, signal }) => { if (!expected) stop(1, `the database stopped (code ${code}, signal ${signal})`); });

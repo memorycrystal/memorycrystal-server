@@ -49,6 +49,19 @@ export function unknownKindErrors(body: { store?: unknown; category?: unknown } 
   return errors;
 }
 
+const MAX_TAGS = 50;
+const MAX_TAG_LENGTH = 100;
+
+/** Why the tags cannot be stored as sent, or null. */
+export function tagLimitError(value: unknown): string | null {
+  const tags = tagList(value) ?? [];
+  if (tags.length <= MAX_TAGS && tags.every((tag) => tag.length <= MAX_TAG_LENGTH)) return null;
+  return `a memory takes up to ${MAX_TAGS} tags of ${MAX_TAG_LENGTH} characters`;
+}
+
+/** The part of the tags that fits. */
+export const boundedTags = (tags: string[]): string[] => tags.slice(0, MAX_TAGS).map((tag) => tag.slice(0, MAX_TAG_LENGTH));
+
 /** Tags from a list, or from one comma-separated string. Undefined when none were sent. */
 export function tagList(value: unknown): string[] | undefined {
   if (Array.isArray(value)) return value.map(String);

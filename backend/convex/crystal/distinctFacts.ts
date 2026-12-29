@@ -16,7 +16,7 @@ const SAME_WORD = new Map<string, string>([
 ]);
 
 /** Numbers with their sign, words with inner punctuation (8.5, 10:30, v1.2.3, PR-412), and symbols that carry meaning. */
-const TOKEN = /(?<![\p{L}\p{N}])[-−](?=[\p{N}.])|[\p{L}\p{N}\p{M}]+(?:[.,:/_'-][\p{L}\p{N}\p{M}]+)*|[\p{Sc}\p{Sm}\p{So}%&!#@*](?=\S)|[\p{Sc}\p{So}%]/gu;
+const TOKEN = /(?<![\p{L}\p{N}])[-−](?=[\p{N}.])|[\p{L}\p{N}\p{M}]+(?:[.,:/_'-][\p{L}\p{N}\p{M}]+)*|[\p{Sc}\p{Sm}\p{So}%&#@*](?=\S)|!(?=[\p{L}\p{N}=])|[\p{Sc}\p{So}%]/gu;
 
 function tokensOf(text: string): string[] {
   const tokens: string[] = [];

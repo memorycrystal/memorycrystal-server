@@ -2,6 +2,9 @@ import { deriveRepoProjectId, normalizeRepoSlug } from "../projectIdentity";
 export { normalizeRepoSlug } from "../projectIdentity";
 import { HttpInputError } from "../httpErrors";
 import { redactSecrets } from "../redactSecrets";
+import { sha256Hex } from "../crypto";
+import { CATEGORY_VALUES, STORE_VALUES } from "../writeInput";
+import { clampHttpRecallLimit } from "./limits";
 import { normalizeProjectId } from "./sourceRole";
 
 // mcp.ts keeps no copies of these request-field helpers. It imports them for its
@@ -55,12 +58,34 @@ export function requestTimeWindow(body: any): { sinceMs?: number; beforeMs?: num
 }
 
 /** The request's search text, trimmed. Anything but text is refused instead of being searched as "123" or "[object Object]". */
+/** About the most text a query can hold and still be embedded whole. */
+const MAX_QUERY_LENGTH = 8_000;
+
 export function requestQuery(body: any): string {
   const query = body?.query;
   if (query === undefined || query === null) throw new HttpInputError("query is required");
   if (typeof query !== "string") throw new HttpInputError("query must be text");
   if (!query.trim()) throw new HttpInputError("query is required");
-  return query.trim();
+  return query.trim().slice(0, MAX_QUERY_LENGTH);
+}
+
+/** What recall did with parts of the request it could not use as sent. Older clients rely on these not being refused. */
+export function recallInputWarnings(body: any): string[] {
+  const warnings: string[] = [];
+  if (body?.query?.trim().length > MAX_QUERY_LENGTH) warnings.push(`query is longer than ${MAX_QUERY_LENGTH} characters; only that much was searched`);
+  const checkKinds = (name: string, values: unknown, allowed: readonly string[]) => {
+    const unknown = Array.isArray(values) ? values.map(String).filter((value) => !allowed.includes(value)) : [];
+    if (unknown.length === 0) return;
+    const named = unknown.slice(0, 3).map((value) => JSON.stringify(value.slice(0, 60))).join(", ");
+    warnings.push(`${name} ${named} matches no memory; use ${allowed.join(", ")}`);
+  };
+  checkKinds("stores", body?.stores, STORE_VALUES);
+  checkKinds("categories", body?.categories, CATEGORY_VALUES);
+  if (body?.limit !== undefined && body.limit !== null) {
+    const used = clampHttpRecallLimit(body.limit);
+    if (Number(body.limit) !== used) warnings.push(`limit ${JSON.stringify(String(body.limit).slice(0, 60))} is not a whole number from 1 to 50; used ${used}`);
+  }
+  return warnings;
 }
 
 export function optionalStringList(...values: unknown[]): string[] | undefined {
@@ -77,8 +102,18 @@ export function optionalStringList(...values: unknown[]): string[] | undefined {
   return unique.length ? unique : undefined;
 }
 
+/**
+ * The stored form of a caller's project id. `proj_<hex>` stays as it is; any other name ("website-relaunch") becomes a
+ * stable id of that form, so the name scopes reads and writes instead of being dropped.
+ */
+export async function requestProjectId(value: unknown): Promise<string | undefined> {
+  const known = normalizeProjectId(value);
+  if (known || typeof value !== "string" || !value.trim()) return known;
+  return `proj_${(await sha256Hex(`project:${value.normalize("NFKC").trim().toLowerCase()}`)).slice(0, 24)}`;
+}
+
 export async function normalizeProjectContext(projectIdValue: unknown, repoSlugValue: unknown) {
-  const explicitProjectId = normalizeProjectId(projectIdValue);
+  const explicitProjectId = await requestProjectId(projectIdValue);
   const repoSlug = normalizeRepoSlug(repoSlugValue);
   if (explicitProjectId || !repoSlug) return { projectId: explicitProjectId, repoSlug };
   return { projectId: await deriveRepoProjectId(repoSlug), repoSlug };
