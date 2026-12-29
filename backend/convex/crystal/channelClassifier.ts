@@ -7,7 +7,7 @@
 import {
   AMBIGUOUS_BARE_CHANNEL_SCOPES,
   PEER_CAPABLE_SCOPES,
-} from "./knowledgeBases";
+} from "./channelVisibility";
 
 /**
  * Coding-agent ids that publish a filesystem session channel, plus the legacy

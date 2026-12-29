@@ -69,6 +69,7 @@ import type * as crystal_buildInfo from "../crystal/buildInfo.js";
 import type * as crystal_capacityPolicy from "../crystal/capacityPolicy.js";
 import type * as crystal_channelClassifier from "../crystal/channelClassifier.js";
 import type * as crystal_channelScope from "../crystal/channelScope.js";
+import type * as crystal_channelVisibility from "../crystal/channelVisibility.js";
 import type * as crystal_checkpoints from "../crystal/checkpoints.js";
 import type * as crystal_cleanup from "../crystal/cleanup.js";
 import type * as crystal_cleanupProjection from "../crystal/cleanupProjection.js";
@@ -207,6 +208,7 @@ import type * as crystal_recallEngine_sourceRole from "../crystal/recallEngine/s
 import type * as crystal_recallEngine_topicalQuery from "../crystal/recallEngine/topicalQuery.js";
 import type * as crystal_recallEngine_types from "../crystal/recallEngine/types.js";
 import type * as crystal_recallHealthStats from "../crystal/recallHealthStats.js";
+import type * as crystal_recallMessagePages from "../crystal/recallMessagePages.js";
 import type * as crystal_recallPath from "../crystal/recallPath.js";
 import type * as crystal_recallProvenance from "../crystal/recallProvenance.js";
 import type * as crystal_recallRanking from "../crystal/recallRanking.js";
@@ -228,6 +230,7 @@ import type * as crystal_salience from "../crystal/salience.js";
 import type * as crystal_scopeReport from "../crystal/scopeReport.js";
 import type * as crystal_secretScrub from "../crystal/secretScrub.js";
 import type * as crystal_seed from "../crystal/seed.js";
+import type * as crystal_semanticSearch from "../crystal/semanticSearch.js";
 import type * as crystal_sensoryPolicy from "../crystal/sensoryPolicy.js";
 import type * as crystal_sensoryPurge from "../crystal/sensoryPurge.js";
 import type * as crystal_sessions from "../crystal/sessions.js";
@@ -320,6 +323,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/capacityPolicy": typeof crystal_capacityPolicy;
   "crystal/channelClassifier": typeof crystal_channelClassifier;
   "crystal/channelScope": typeof crystal_channelScope;
+  "crystal/channelVisibility": typeof crystal_channelVisibility;
   "crystal/checkpoints": typeof crystal_checkpoints;
   "crystal/cleanup": typeof crystal_cleanup;
   "crystal/cleanupProjection": typeof crystal_cleanupProjection;
@@ -458,6 +462,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/recallEngine/topicalQuery": typeof crystal_recallEngine_topicalQuery;
   "crystal/recallEngine/types": typeof crystal_recallEngine_types;
   "crystal/recallHealthStats": typeof crystal_recallHealthStats;
+  "crystal/recallMessagePages": typeof crystal_recallMessagePages;
   "crystal/recallPath": typeof crystal_recallPath;
   "crystal/recallProvenance": typeof crystal_recallProvenance;
   "crystal/recallRanking": typeof crystal_recallRanking;
@@ -479,6 +484,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/scopeReport": typeof crystal_scopeReport;
   "crystal/secretScrub": typeof crystal_secretScrub;
   "crystal/seed": typeof crystal_seed;
+  "crystal/semanticSearch": typeof crystal_semanticSearch;
   "crystal/sensoryPolicy": typeof crystal_sensoryPolicy;
   "crystal/sensoryPurge": typeof crystal_sensoryPurge;
   "crystal/sessions": typeof crystal_sessions;

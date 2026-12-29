@@ -70,6 +70,11 @@ export type LocalRecallTuning = Readonly<{
   vectorGapLimit?: number;
   /** The least (scaled) vector score of a candidate without lexical support; the hosted floor when absent. */
   vectorFloor?: number;
+  /**
+   * When nothing passes the floor, the best candidate that shares a word with the query and is at or above this
+   * (scaled) vector score is kept.
+   */
+  nearMissFloor?: number;
   /** Applied to every vector score before ranking. */
   vectorScale?: VectorScoreScale;
   /** Applied to knowledge base query scores, whose scorer has its own relevance floor. */
@@ -120,6 +125,7 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   vectorScale: { fromLow: 0.25, fromHigh: 0.75, toLow: 0.60, toHigh: 0.95 },
   knowledgeBaseVectorScale: { fromLow: 0.20, fromHigh: 0.75, toLow: 0.35, toHigh: 0.95 },
   vectorFloor: 0.61,
+  nearMissFloor: 0.59,
   vectorGapLimit: 0.17,
   vectorWeight: 0.90,
   lexicalWeight: 0.10,

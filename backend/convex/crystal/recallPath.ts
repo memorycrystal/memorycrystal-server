@@ -145,3 +145,36 @@ export const searchMemoryTextIndexPage = internalQuery({
     }
   },
 });
+
+/**
+ * The first window of all three text indexes in one query, for a private server: three queries cost three module loads
+ * and three commits. It reads up to 300 memories in one transaction, so hosted accounts with large ones keep one query
+ * per index, and `collectFilteredMemoryTextHits` falls back to those when this one fails.
+ */
+export const searchMemoryTextWindows = internalQuery({
+  args: {
+    userId: v.string(),
+    query: v.string(),
+    contentLimit: v.number(),
+    auxiliaryLimit: v.number(),
+    knowledgeBaseId: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<string[]> => {
+    const query = withBothNumberForms(args.query);
+    const kbId = args.knowledgeBaseId as Id<"knowledgeBases"> | undefined;
+    const ids = (docs: Array<{ _id: string }>) => docs.map((doc) => String(doc._id));
+    const memories = () => ctx.db.query("crystalMemories");
+    const [title, content, recallText] = await Promise.all([
+      memories().withSearchIndex("search_title", (q) =>
+        q.search("title", query).eq("userId", args.userId).eq("archived", false).eq("knowledgeBaseId", kbId))
+        .take(args.auxiliaryLimit),
+      memories().withSearchIndex("search_content", (q) =>
+        q.search("content", query).eq("userId", args.userId).eq("archived", false).eq("knowledgeBaseId", kbId))
+        .take(args.contentLimit),
+      memories().withSearchIndex("search_recall_text", (q) =>
+        q.search("recallText", query).eq("userId", args.userId).eq("archived", false).eq("knowledgeBaseId", kbId))
+        .take(args.auxiliaryLimit),
+    ]);
+    return [...new Set([...ids(title), ...ids(content), ...ids(recallText)])];
+  },
+});

@@ -10,7 +10,6 @@ const FILLER = new Set(["the", "is", "are", "be", "do", "does", "that", "also", 
 
 /** English spellings of one meaning. Everything else must match word for word. */
 const SAME_WORD = new Map<string, string>([
-  ["never", "not"],
   ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
     .map((word, value) => [word, String(value)] as const),
 ]);
@@ -31,7 +30,7 @@ function tokensOf(text: string): string[] {
     // "1,200" and "1200" are the same number.
     if (/^\p{N}/u.test(raw)) tokens.push(raw.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""));
     // The case of a code, a flag letter, a camelCase name or an abbreviation is part of it: `-p` and `-P`, "IT" and "it".
-    else if (/\p{N}|_|^\p{L}$|\p{Ll}\p{Lu}|^\p{Lu}{2,}$/u.test(raw)) tokens.push(raw === "NOT" || raw === "NEVER" ? "not" : raw);
+    else if (/\p{N}|_|^\p{L}$|\p{Ll}\p{Lu}|^\p{Lu}{2,}$/u.test(raw)) tokens.push(raw === "NOT" || raw === "NEVER" ? lower : raw);
     else if (!FILLER.has(lower)) tokens.push(SAME_WORD.get(lower) ?? lower);
   }
   return tokens;

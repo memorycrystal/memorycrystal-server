@@ -27,12 +27,12 @@ export function createMessagePageReader(
           return { page: [], continueCursor: "", isDone: true };
         }
       }
-      return ctx.runQuery(internal.crystal.messages.searchMessagePageForRecall, {
+      return ctx.runQuery(internal.crystal.recallMessagePages.searchMessagePageForRecall, {
         userId, query: args.query, cursor: args.cursor, pageSize: args.pageSize,
         channel: args.channel, sessionKey: args.sessionKey,
       });
     }
-    return ctx.runQuery(internal.crystal.messages.getRecallRecentMessagesPageForUser, {
+    return ctx.runQuery(internal.crystal.recallMessagePages.getRecallRecentMessagesPageForUser, {
       userId, cursor: args.cursor, pageSize: args.pageSize,
       channel: args.channel, sessionKey: args.sessionKey,
       sinceMs: args.sinceMs ?? defaultSinceMs,

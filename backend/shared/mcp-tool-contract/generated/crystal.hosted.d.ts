@@ -341,7 +341,7 @@ type RecallArgs = {
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
   /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
-  /** Opt-in. When true and a sessionKey is supplied, restrict recall to memories from that session. Off by default. */ scopeToSession?: boolean;
+  /** Opt-in. When true and a sessionKey is supplied, leave out memories that came from another session's messages. Memories saved directly, without a source message, are kept. Off by default. */ scopeToSession?: boolean;
 };
 interface CrystalMethods {
   /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: prefer that one. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
@@ -363,8 +363,8 @@ interface CrystalMethods {
   recent(args?: RecentArgs): Promise<MessagesResult>;
 }
 type RememberArgs = {
-  /** Short descriptive title (minLength 5, maxLength 80) */ title: string;
-  /** Memory content, at most 50,000 characters (maxLength 50000) */ content: string;
+  /** Short descriptive title, 5 to 500 characters; under 80 reads best (minLength 5, maxLength 500) */ title: string;
+  /** Memory content, at most 50,000 characters (minLength 1, maxLength 50000) */ content: string;
   /** Memory store */ store: "sensory" | "episodic" | "semantic" | "procedural" | "prospective";
   /** Memory category */ category: "decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation";
   /** Tags for the memory: at most 50, each up to 100 characters */ tags?: string[];

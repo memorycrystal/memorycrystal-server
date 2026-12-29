@@ -4,7 +4,7 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { formatCatalogueSearch, searchCatalogue, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
+import { formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
 import { CODE_MODE_RESULT_SCHEMAS, MCP_TOOLS, toolInputSchema, type ToolRoute } from "../contract/toolContract.js";
 import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeLimits, type CodeModeResult, type CodeModeRunner } from "./runner.js";
 
@@ -69,17 +69,29 @@ export function hybridToolDefinitions(): Tool[] {
 }
 
 const SUPERSEDE_ADVICE = "Use crystal_supersede to replace a stale memory instead of saving a duplicate.";
+const CLASSIC_ONLY_ADVICE = "Correcting or replacing a saved memory needs the classic tool mode.";
 
 /** A classic tool's description as a hybrid server shows it: tools it does not list are named by their execute method. */
 export function hybridDescription(name: string): string {
   return MCP_TOOLS[name].description
-    .replace(SUPERSEDE_ADVICE, "Correcting or replacing a saved memory needs the classic tool mode.")
+    .replace(SUPERSEDE_ADVICE, CLASSIC_ONLY_ADVICE)
     .replace(/\bcrystal_([a-z_]+)\b/g, (tool, rest: string) =>
       HYBRID_CLASSIC_TOOLS.includes(tool) ? tool : `crystal.${rest.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())} (through execute)`);
 }
 
+/** A catalogue entry whose text names other tools by their execute method, and never one this server leaves out. */
+function offeredEntry(entry: CatalogueMethod, methodOf: ReadonlyMap<string, string>): CatalogueMethod {
+  const rename = (text: string) => text
+    .replace(SUPERSEDE_ADVICE, CLASSIC_ONLY_ADVICE)
+    .replace(/(?<!Classic tool: )\bcrystal_[a-z_]+\b/g, (tool) => {
+      const method = methodOf.get(tool);
+      return method ? `crystal.${method}` : `${tool} (classic tool mode only)`;
+    });
+  return { ...entry, summary: rename(entry.summary), declaration: rename(entry.declaration) };
+}
+
 /** Words that ask for a method execute never offers. */
-const CHANGES_EXISTING = /\b(?:update|edit|correct|supersede|replace|forget|delete|remove|archive|empty|import)/i;
+const CHANGES_EXISTING = /\b(?:update|edit|correct|change|changing|modify|fix|rename|supersede|replace|forget|delete|remove|archive|empty|import)/i;
 const CLASSIC_ONLY_NOTE = "// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
 
 // The execute host call in progress: its abort signal and the tool whose routes it may request.
@@ -195,11 +207,10 @@ export interface HybridToolsOptions {
 }
 
 export function createHybridTools({ catalogue, bindable = () => true, invoke, admit, redact = (text) => text }: HybridToolsOptions) {
-  const offered: ToolCatalogue = {
-    ...catalogue,
-    methods: catalogue.methods.filter((entry) =>
-      Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool)),
-  };
+  const methods = catalogue.methods.filter((entry) =>
+    Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool));
+  const methodOf = new Map(methods.map((entry) => [entry.tool, entry.method]));
+  const offered: ToolCatalogue = { ...catalogue, methods: methods.map((entry) => offeredEntry(entry, methodOf)) };
   const toolByMethod = new Map(offered.methods.map((entry) => [entry.method, entry.tool]));
   const results = new Map(offered.methods.map((entry) => [entry.tool, resultSchema(entry.signature)!]));
   // The complete published schema of each offered tool, strict: unknown keys are refused.

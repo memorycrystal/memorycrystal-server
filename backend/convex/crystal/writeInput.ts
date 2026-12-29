@@ -49,7 +49,7 @@ export function unknownKindErrors(body: { store?: unknown; category?: unknown } 
   return errors;
 }
 
-const MAX_TAGS = 50;
+export const MAX_TAGS = 50;
 const MAX_TAG_LENGTH = 100;
 
 /** Why the tags cannot be stored as sent, or null. */

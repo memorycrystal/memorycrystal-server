@@ -1,6 +1,6 @@
 import { keepAgentLayer, widenAgentText } from "./agentLayer";
 import { isCompactRecallEnabled, resolveRecallContent } from "../memoryText";
-import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../knowledgeBases";
+import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../channelVisibility";
 import { hasPastReferenceIntent, hasRecencyIntent, type RecallRankingCandidate } from "../recallRanking";
 import { markRecallCostDegradation } from "./degradation";
 import { COST_UNIT_BYTES, RECALL_TEXT_INDEX_COUNT } from "../recallBudgetPolicy";

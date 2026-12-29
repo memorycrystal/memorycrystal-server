@@ -5,7 +5,7 @@
  */
 import { MEMORY_TEXT_PAGE_SIZE } from "./limits";
 import { classifyChannel, loadWorkChannelAllowlist } from "../channelClassifier";
-import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../knowledgeBases";
+import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../channelVisibility";
 import { MEMORY_VECTOR_READ_BATCH } from "../memoryVectors";
 import {
   matchProjectIdentity,
@@ -229,26 +229,42 @@ export type MemoryTextHits = Array<{ _id: string }> & {
   deepen?: () => Promise<Array<{ _id: string }>>;
 };
 
+type TextIndexPage = { ids?: string[]; continueCursor?: string; isDone?: boolean };
+
 /** Today's index windows, retaining cursors for a single filter-pressure refill. */
 export async function collectFilteredMemoryTextHits(
-  runQuery: (queryRef: any, args: any) => Promise<{ ids?: string[]; continueCursor?: string; isDone?: boolean }>,
+  runQuery: (queryRef: any, args: any) => Promise<any>,
   queryRef: any,
   args: { userId: string; query: string; limit?: number; knowledgeBaseId?: string; agentLayerRefill?: boolean },
+  /** One query for all three windows, used on a private server when no refill can follow. */
+  windowsRef?: any,
 ): Promise<MemoryTextHits> {
   const contentLimit = Math.min(args.limit ?? 20, 200);
   const auxiliaryLimit = Math.min(contentLimit, 50);
+  const refill = recallFilterRefillEnabled() || args.agentLayerRefill === true;
+  if (windowsRef && !refill && process.env.CRYSTAL_BACKEND === "local") {
+    try {
+      const ids = await runQuery(windowsRef, {
+        userId: args.userId, query: args.query, contentLimit, auxiliaryLimit,
+        ...(args.knowledgeBaseId ? { knowledgeBaseId: args.knowledgeBaseId } : {}),
+      }) as string[];
+      return ids.map((_id) => ({ _id }));
+    } catch {
+      // Three windows of very large memories can pass one query's read limit. One query per index stays below it.
+    }
+  }
   const windows = await Promise.all(TEXT_INDEXES.map(async (index) => {
     const firstLimit = index === "content" ? contentLimit : auxiliaryLimit;
-    const read = (cursor: string | null, pageSize: number) => runQuery(queryRef, {
+    const read = (cursor: string | null, pageSize: number): Promise<TextIndexPage> => runQuery(queryRef, {
       userId: args.userId, query: args.query, index, cursor, pageSize,
       ...(args.knowledgeBaseId ? { knowledgeBaseId: args.knowledgeBaseId } : {}),
     });
-    const page = await read(null, firstLimit);
+    const page: TextIndexPage = await read(null, firstLimit);
     return { ids: [...(page.ids ?? [])], page, read, full: page.ids?.length === firstLimit };
   }));
   const merged = () => [...new Set(windows.flatMap((window) => window.ids))].map((_id) => ({ _id }));
   const hits: MemoryTextHits = merged();
-  if (!recallFilterRefillEnabled() && !args.agentLayerRefill) return hits; // no continuation: the first window is all the lane reads
+  if (!refill) return hits; // no continuation: the first window is all the lane reads
   let deepened = false;
   hits.deepen = async () => {
     if (deepened) return merged();

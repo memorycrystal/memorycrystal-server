@@ -38,6 +38,7 @@ import { getMemoryEffectiveText } from "./memoryText";
 import { statesDistinctFact } from "./distinctFacts";
 import { inProjectOf } from "./exactDuplicate";
 import { getMemoryProjectId } from "./recallEngine/sourceRole";
+import { MAX_TAGS } from "./writeInput";
 
 const DEFAULT_THRESHOLD = 0.95;
 const MIN_THRESHOLD = 0.8;
@@ -46,7 +47,6 @@ const MIN_THRESHOLD = 0.8;
 // before exact channel/archive/KB checks so ineligible hits cannot easily starve
 // a valid same-channel candidate without blowing the async latency budget.
 const NEIGHBOR_LIMIT = 64;
-const MERGED_TAGS_CAP = 32;
 const TELEMETRY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Env-gated so production can raise/disable the threshold without redeploy.
@@ -80,6 +80,8 @@ export type NearDupCandidate = {
   distinctFact?: boolean;
   /** It belongs to another project, so recall from the new memory's project does not find it. */
   otherProject?: boolean;
+  /** The caller saved the new memory under another store or category: filters for it would no longer find the text. */
+  otherKind?: boolean;
 };
 
 // Pure decision function (unit-tested): pick the canonical an incoming memory
@@ -99,7 +101,8 @@ export function pickNearDuplicate(
     const candidate = byId.get(hit.id);
     if (!candidate) continue;
     if (candidate.userId !== args.userId) continue;
-    if (candidate.archived || candidate.isKbChunk || candidate.distinctFact || candidate.otherProject) continue;
+    if (candidate.archived || candidate.isKbChunk || candidate.distinctFact) continue;
+    if (candidate.otherProject || candidate.otherKind) continue;
     if ((candidate.channel ?? null) !== (args.channel ?? null)) continue;
     if ((candidate.stampKey ?? null) !== (args.stampKey ?? null)) continue;
     if (!best || candidate.createdAt < best.createdAt) {
@@ -150,6 +153,9 @@ export const getNearDupCandidates = internalQuery({
         effectiveTextHash: await sha256Hex(effectiveText),
         stampKey: agentStampKey(memory.metadata),
         otherProject: !inProjectOf(memory, getMemoryProjectId(incoming)),
+        // Extraction names kinds by guesswork; a person or an agent chose them.
+        otherKind: Boolean(incoming) && !incoming!.extractionRunId &&
+          (memory.store !== incoming!.store || memory.category !== incoming!.category),
         distinctFact: !incomingFact || statesDistinctFact(incomingFact, { title: memory.title, text: effectiveText }),
       });
     }
@@ -227,6 +233,8 @@ export const mergeNearDuplicateMemory = internalMutation({
     const now = Date.now();
     const mergedTags = new Set<string>(canonical.tags);
     for (const tag of duplicate.tags) mergedTags.add(tag);
+    // A memory without one of its tags is lost to that tag's filter, so keep both instead of cutting the list.
+    if (mergedTags.size > MAX_TAGS) return { merged: false, reason: "too_many_tags" };
     const mergedSourceIds = Array.from(
       new Set(
         [...(canonical.sourceMessageIds ?? []), ...(duplicate.sourceMessageIds ?? [])].map(String),
@@ -235,7 +243,7 @@ export const mergeNearDuplicateMemory = internalMutation({
 
     const nextStrength = Math.max(canonical.strength, duplicate.strength);
     await patchMemoryAndSyncCleanupProjection(ctx, canonical, {
-      tags: [...mergedTags].slice(0, MERGED_TAGS_CAP),
+      tags: [...mergedTags],
       strength: nextStrength,
       confidence: Math.max(canonical.confidence ?? 0, duplicate.confidence ?? 0),
       lastAccessedAt: now,

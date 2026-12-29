@@ -3,8 +3,9 @@ export { normalizeRepoSlug } from "../projectIdentity";
 import { HttpInputError } from "../httpErrors";
 import { redactSecrets } from "../redactSecrets";
 import { sha256Hex } from "../crypto";
-import { CATEGORY_VALUES, STORE_VALUES } from "../writeInput";
+import { CATEGORY_VALUES, STORE_VALUES, tagList } from "../writeInput";
 import { clampHttpRecallLimit } from "./limits";
+import { RECALL_MODE_PRESETS } from "./presets";
 import { normalizeProjectId } from "./sourceRole";
 
 // mcp.ts keeps no copies of these request-field helpers. It imports them for its
@@ -74,13 +75,21 @@ export function recallInputWarnings(body: any): string[] {
   const warnings: string[] = [];
   if (body?.query?.trim().length > MAX_QUERY_LENGTH) warnings.push(`query is longer than ${MAX_QUERY_LENGTH} characters; only that much was searched`);
   const checkKinds = (name: string, values: unknown, allowed: readonly string[]) => {
-    const unknown = Array.isArray(values) ? values.map(String).filter((value) => !allowed.includes(value)) : [];
+    const listed = tagList(values);
+    if (values !== undefined && values !== null && !listed) warnings.push(`${name} is not a list; it was ignored`);
+    const unknown = (listed ?? []).filter((value) => !allowed.includes(value));
     if (unknown.length === 0) return;
     const named = unknown.slice(0, 3).map((value) => JSON.stringify(value.slice(0, 60))).join(", ");
     warnings.push(`${name} ${named} matches no memory; use ${allowed.join(", ")}`);
   };
   checkKinds("stores", body?.stores, STORE_VALUES);
   checkKinds("categories", body?.categories, CATEGORY_VALUES);
+  if (body?.tags !== undefined && body.tags !== null && !tagList(body.tags)) warnings.push("tags is not a list; it was ignored");
+  if (body?.mode !== undefined && body.mode !== null) {
+    const modes = Object.keys(RECALL_MODE_PRESETS);
+    const mode = String(body.mode).trim();
+    if (mode && !modes.includes(mode.toLowerCase())) warnings.push(`mode ${JSON.stringify(mode.slice(0, 60))} does not exist and was ignored; use ${modes.join(", ")}`);
+  }
   if (body?.limit !== undefined && body.limit !== null) {
     const used = clampHttpRecallLimit(body.limit);
     if (Number(body.limit) !== used) warnings.push(`limit ${JSON.stringify(String(body.limit).slice(0, 60))} is not a whole number from 1 to 50; used ${used}`);

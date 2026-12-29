@@ -4,7 +4,7 @@ const accessRecencyDecayFactor = 0.08;
 import { replacesInRecall, newVersionByTitle } from "./factUpdates";
 import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
-import { scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
+import { joinThousands, scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
 
 export type RecallRankingCandidate = {
   memoryId: string;
@@ -1076,6 +1076,9 @@ export function mapRecallRankScoreToClientScore(rankScore: number): number {
   return clamp01(mapped);
 }
 
+/** The shared words a memory needs to be kept as a near miss (LocalRecallTuning.nearMissFloor). */
+const NEAR_MISS_LEXICAL_MINIMUM = 0.15;
+
 /**
  * Recall v2's only memory-ordering pass. The index/vector lanes return raw
  * candidates; this function computes relevance, applies bounded preferences,
@@ -1108,6 +1111,8 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
   const vectorGapFloor = tuning?.vectorGapLimit === undefined ? -Infinity
     : eligibleCandidates.reduce((best, candidate) => Math.max(best, rankedVectorScore(candidate)), 0) -
       tuning.vectorGapLimit;
+  const askedNumbers = tuning?.updateGapLimit === undefined ? [] : numbersIn(options.query);
+  let nearMiss: { candidate: T; vectorScore: number } | undefined;
   const scored: V2Scored<T>[] = [];
   for (const candidate of eligibleCandidates) {
     const queryMatch = scoreQueryMatch(analyzed, candidate.title, candidate.topicText ?? candidate.content, candidate.tags);
@@ -1138,6 +1143,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     const lexicalSupport = textMatchScore > lexicalSupportMinimum ||
       identifierMatch || decisiveIdentifierMatch || exactPhraseMatch;
     if (!lexicalSupport && vectorScore < vectorFloor) {
+      if (textMatchScore >= NEAR_MISS_LEXICAL_MINIMUM && vectorScore > (nearMiss?.vectorScore ?? 0)) nearMiss = { candidate, vectorScore };
       if (counts) counts.belowVectorFloor += 1;
       continue;
     }
@@ -1239,6 +1245,12 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     });
   }
 
+  // An empty answer reads as "never saved", so a question worded far from its memory still gets a close one.
+  if (!scored.length && nearMiss && tuning?.nearMissFloor !== undefined && nearMiss.vectorScore >= tuning.nearMissFloor) {
+    const { nearMissFloor, ...rest } = tuning;
+    return rankRecallV2Candidates([nearMiss.candidate], { ...options, localTuning: { ...rest, vectorFloor: nearMissFloor } });
+  }
+
   if (!pastReference) {
     const topicLimitPerLane = Math.max(1, options.limit ?? 20) * 2;
     const candidatesByLane = new Map<string, Array<{ candidate: V2Scored<T>; index: number }>>();
@@ -1267,7 +1279,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
       for (let left = 0; left < laneCandidates.length; left += 1) {
         for (let right = left + 1; right < laneCandidates.length; right += 1) {
           if (sameTopic(laneCandidates[left], laneCandidates[right]) && (tuning?.updateGapLimit === undefined ||
-            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], now))) {
+            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], askedNumbers, now))) {
             union(laneCandidates[left].index, laneCandidates[right].index);
           }
         }
@@ -1306,7 +1318,10 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     candidate.scoreValue = mapRecallRankScoreToClientScore(candidate.rankScore);
   }
 
-  if (!pastReference && tuning?.updateGapLimit !== undefined) preferUpdates(scored, tuning.updateGapLimit, now);
+  if (tuning?.updateGapLimit !== undefined) {
+    preferAskedNumbers(scored, askedNumbers, tuning.updateGapLimit, now);
+    if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now);
+  }
 
   // The only ordering operation in recall v2. Subsequent filters preserve it.
   scored.sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId));
@@ -1347,10 +1362,57 @@ const UPDATE_PAIR_LIMIT = 20;
 const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title, text: candidate.topicText ?? candidate.content });
 
 /** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
-function versionsOfOneFact(a: RecallRankingCandidate, b: RecallRankingCandidate, now: number): boolean {
+function versionsOfOneFact(
+  a: RecallRankingCandidate, b: RecallRankingCandidate, askedNumbers: readonly string[], now: number,
+): boolean {
   const [older, newer] = (a.createdAt ?? now) <= (b.createdAt ?? now) ? [a, b] : [b, a];
+  // "Which kit has 17 fasteners?" chooses between the memories that say 17 and 71, unless one clearly updates the other.
+  const byTitle = holdsAskedNumbers(a, askedNumbers) === holdsAskedNumbers(b, askedNumbers);
   return anyVersion(newer, older, (version) =>
-    newVersionByTitle(version, textOf(older)) || replacesInRecall(version, textOf(older)));
+    byTitle && newVersionByTitle(version, textOf(older)) || replacesInRecall(version, textOf(older)));
+}
+
+/** The whole numbers, amounts and times in a text: "18,400" is 18400, and the 4 in "B4" is part of a name. */
+function numbersIn(text: string): string[] {
+  return joinThousands(text.normalize("NFKC")).match(/(?<![\p{L}\p{N}.:,_-])\d+(?:[.:]\d+)*(?![\p{L}\p{N}_-])/gu) ?? [];
+}
+
+function holdsAskedNumbers(candidate: RecallRankingCandidate, asked: readonly string[]): boolean {
+  if (asked.length === 0) return false;
+  const held = new Set(numbersIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`));
+  return asked.every((number) => held.has(number));
+}
+
+/**
+ * Two memories can say the same thing with other numbers: "carries 17 fasteners" and "carries 71 fasteners". Their
+ * vectors hardly differ, so the one with the number in the question goes directly above the other. An update keeps its
+ * place above the memory it replaces.
+ */
+function preferAskedNumbers<T extends RecallRankingCandidate>(
+  scored: V2Scored<T>[], asked: readonly string[], gapLimit: number, now: number,
+): void {
+  if (asked.length === 0) return;
+  const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
+    .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
+    .slice(0, UPDATE_PAIR_LIMIT)
+    .map((candidate) => ({ candidate, holds: holdsAskedNumbers(candidate, asked), words: wordsWithoutNumbers(candidate) }));
+  for (const exact of best.filter(({ holds }) => holds)) {
+    for (const other of best) {
+      const gap = other.candidate.rankScore - exact.candidate.rankScore;
+      if (other.holds || gap < 0 || gap > gapLimit || other.words !== exact.words) continue;
+      const [older, newer] = (exact.candidate.createdAt ?? now) <= (other.candidate.createdAt ?? now)
+        ? [exact.candidate, other.candidate] : [other.candidate, exact.candidate];
+      if (anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      exact.candidate.rankScore = other.candidate.rankScore + 0.001;
+      exact.candidate.scoreValue = mapRecallRankScoreToClientScore(exact.candidate.rankScore);
+    }
+  }
+}
+
+/** The text with every number as "#": equal for two memories that differ only in their numbers. */
+function wordsWithoutNumbers(candidate: RecallRankingCandidate): string {
+  return joinThousands((candidate.topicText ?? candidate.content).normalize("NFKC").toLowerCase())
+    .replace(/\d+(?:[.:]\d+)*/g, "#").match(/[\p{L}#]+/gu)?.join(" ") ?? "";
 }
 
 /** Tests the memory, and each earlier version of it that is newer than `older`. */

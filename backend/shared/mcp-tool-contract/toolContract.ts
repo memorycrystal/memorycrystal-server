@@ -212,7 +212,7 @@ export const crystal_recall: ToolContract = {
     excludeRecentMessagesMs: z.number().int().min(0).optional().describe("Widen the own-prompt echo suppression window in milliseconds; its effective default is at least 120 seconds, with a backend maximum of 24 hours"),
     ...scopeFields,
     scopeToSession: z.boolean().optional().describe(
-      "Opt-in. When true and a sessionKey is supplied, restrict recall to memories from that session. Off by default.",
+      "Opt-in. When true and a sessionKey is supplied, leave out memories that came from another session's messages. Memories saved directly, without a source message, are kept. Off by default.",
     ),
   },
 };
@@ -225,8 +225,8 @@ export const crystal_remember: ToolContract = {
   trimmer: "trimRememberResponse",
   annotations: ADDS,
   input: {
-    title: z.string().min(5).max(80).describe("Short descriptive title"),
-    content: z.string().max(50000).describe("Memory content, at most 50,000 characters"),
+    title: z.string().min(5).max(500).describe("Short descriptive title, 5 to 500 characters; under 80 reads best"),
+    content: z.string().min(1).max(50000).describe("Memory content, at most 50,000 characters"),
     store: z.enum(memoryStores).describe("Memory store"),
     category: z.enum(memoryCategories).describe("Memory category"),
     tags: z.array(z.string()).optional().describe("Tags for the memory: at most 50, each up to 100 characters"),
@@ -250,8 +250,8 @@ export const crystal_update: ToolContract = {
   annotations: CHANGES,
   input: {
     memoryId: z.string().min(1).describe("Memory ID to update"),
-    title: z.string().optional().describe("Updated title"),
-    content: z.string().optional().describe("Updated content"),
+    title: z.string().optional().describe("Updated title, at most 500 characters"),
+    content: z.string().optional().describe("Updated content, at most 50,000 characters"),
     metadata: z.string().optional().describe("Updated metadata"),
     tags: z.array(z.string()).optional().describe("Updated tags"),
     store: z.enum(memoryStores).optional().describe("Updated memory store"),
@@ -281,7 +281,7 @@ export const crystal_supersede: ToolContract = {
   annotations: CHANGES,
   input: {
     oldMemoryId: z.string().min(1).describe("Memory ID to replace"),
-    title: z.string().min(5).max(500).describe("Successor memory title"),
+    title: z.string().min(5).max(500).describe("Successor memory title, 5 to 500 characters"),
     content: z.string().min(1).max(50000).describe("Successor memory content"),
     store: z.enum(memoryStores).optional().describe("Successor memory store"),
     category: z.enum(memoryCategories).optional().describe("Successor memory category"),

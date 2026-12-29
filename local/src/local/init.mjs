@@ -29,7 +29,7 @@ export const LOCAL_RUNTIME_ENV = {
   MC_COST_BREAKER_ENABLED: "0",
 };
 /** Unlike `deploymentEnv`, these may change between starts: `runtimeEnv` is not stored, only applied at each init. */
-const RUNTIME_ENV_NAMES = ["CRYSTAL_AUTOMATIC_CAPTURE", "CRYSTAL_TOOL_MODE"];
+const RUNTIME_ENV_NAMES = ["CRYSTAL_AUTOMATIC_CAPTURE", "CRYSTAL_TOOL_MODE", "MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD"];
 const DEFAULTS = { port: 3210, sitePort: 3211, deployTimeoutMs: 600_000, lockTimeoutMs: 1_000, indexTimeoutMs: 120_000 };
 
 function settingsFrom(options) {

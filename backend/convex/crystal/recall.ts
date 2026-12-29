@@ -405,6 +405,7 @@ export function buildRecallMemoriesPorts(ctx: any, userId: string): RecallPorts 
           (ref, query) => ctx.runQuery(ref, query),
           internal.crystal.recallPath.searchMemoryTextIndexPage,
           { userId: args.userId, query: args.query, limit: args.limit, ...(args.agentLayer ? { agentLayerRefill: agentLayerRefillEnabled(args.agentLayer) } : {}) },
+          internal.crystal.recallPath.searchMemoryTextWindows,
         )
       : ctx.runQuery(internal.crystal.recall.searchMemoriesByText, {
           userId: args.userId,
@@ -438,7 +439,7 @@ export function buildRecallMemoriesPorts(ctx: any, userId: string): RecallPorts 
     ),
     listKnowledgeBases: async () => [],
     vectorSearch: (args) =>
-      ctx.runAction(internal.crystal.mcp.semanticSearch, {
+      ctx.runAction(internal.crystal.semanticSearch.semanticSearch, {
         userId: args.userId,
         queryEmbedding: args.queryEmbedding,
         query: args.query,

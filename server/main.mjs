@@ -138,8 +138,13 @@ async function start(config, state) {
       CRYSTAL_EMBEDDING_PROFILE: "local-ollama", CRYSTAL_OLLAMA_URL: OLLAMA_URL,
       CRYSTAL_OLLAMA_EMBEDDING_MODEL: model, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest,
     },
-    // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
-    runtimeEnv: { CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic" },
+    runtimeEnv: {
+      // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
+      CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic",
+      // Only finds candidates: distinctFacts.ts then demands the same words. This model scores a short note at 0.86
+      // against itself without "the" and "is", which the default of 0.95 never looks at.
+      MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD: "0.8",
+    },
   });
   backend = result.backend;
   backend.exited.then(({ expected, code, signal }) => { if (!expected) stop(1, `the database stopped (code ${code}, signal ${signal})`); });

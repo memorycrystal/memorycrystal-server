@@ -5,7 +5,9 @@ import { createServer, request } from "node:http";
 import { INTERNAL_PORTS } from "./config.mjs";
 import { renderPage } from "./page.mjs";
 
-export const MAX_BODY_BYTES = 20 * 1024 * 1024; // the backend's own limit for one HTTP request
+const MB = 1024 * 1024;
+/** What each service takes in one request. */
+const MAX_BODY_BYTES = { bridge: MB, site: 20 * MB };
 const UPSTREAM_IDLE_MS = 120_000;
 /** Hosting proxies reuse idle connections. Node closes one after 5 s by default, and a request sent at that moment is lost as a 502. */
 const KEEP_ALIVE_MS = 120_000;
@@ -76,8 +78,14 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     // Take the rest and drop it, up to a limit.
     let refused = false;
     const refuseBody = () => {
-      refused = true;
-      const answer = () => send(413, { error: `Request body is too large. The limit is ${Math.floor(maxBodyBytes / 1024 / 1024)} MB.` });
+      refused = true; // from here on nothing else answers this request
+      const error = `Request body is too large. The limit is ${Math.floor(maxBodyBytes[target] / MB)} MB.`;
+      let answered = false;
+      const answer = () => {
+        if (answered) return;
+        answered = true;
+        send(413, target === "bridge" ? { jsonrpc: "2.0", error: { code: -32600, message: error }, id: null } : { error });
+      };
       const timer = setTimeout(answer, DISCARD_MS);
       let dropped = 0;
       req.on("data", (chunk) => { if ((dropped += chunk.length) > DISCARD_BYTES) answer(); });
@@ -101,18 +109,19 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     if (!authorized(req.headers.authorization)) return send(401, { error: "Missing or wrong key. Send the header Authorization: Bearer <MEMORY_CRYSTAL_API_KEY>." }, { "www-authenticate": "Bearer" });
     const target = routeFor(path);
     if (!target) return send(404, { error: "Not found" });
-    if (!(target === "bridge" ? MCP_METHODS : METHODS).has(req.method)) return send(405, { error: "Method not allowed" });
+    const methods = target === "bridge" ? MCP_METHODS : METHODS;
+    if (!methods.has(req.method)) return send(405, { error: "Method not allowed" }, { allow: [...methods].join(", ") });
     if (!state.ready) return send(503, { error: "Memory Crystal is still starting" }, { "retry-after": "5" });
-    if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes) return refuseBody();
+    if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes[target]) return refuseBody();
 
     const port = target === "bridge" ? ports.bridge : ports.site;
     const upstream = request({ host: "127.0.0.1", port, method: req.method, path: target === "bridge" ? `/mcp${req.url.slice(path.length)}` : req.url, headers: upstreamHeaders(req.headers, `127.0.0.1:${port}`, state.token) });
     upstream.setTimeout(idleMs, () => {
-      send(504, { error: "The memory service did not answer in time" });
+      if (!refused) send(504, { error: "The memory service did not answer in time" });
       upstream.destroy();
     });
     upstream.on("response", (answer) => {
-      if (res.headersSent) return answer.resume();
+      if (refused || res.headersSent) return answer.resume();
       // The database's own "no such route" page is plain text; API clients expect JSON.
       if (answer.statusCode === 404 && !/json/.test(answer.headers["content-type"] ?? "")) {
         answer.resume();
@@ -128,13 +137,13 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
       answer.on("error", () => res.destroy());
       answer.pipe(res);
     });
-    upstream.on("error", () => { if (!res.writableEnded) send(502, { error: "The memory service is not available" }); });
+    upstream.on("error", () => { if (!refused && !res.writableEnded) send(502, { error: "The memory service is not available" }); });
     res.on("close", () => upstream.destroy()); // the client left, or the answer is complete
 
     let received = 0;
     req.on("data", (chunk) => {
       received += chunk.length;
-      if (received <= maxBodyBytes || refused) return;
+      if (received <= maxBodyBytes[target] || refused) return;
       req.unpipe(upstream);
       refuseBody();
       upstream.destroy();

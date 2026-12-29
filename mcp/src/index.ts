@@ -829,10 +829,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
   const inputs = new Map(listed.map((tool) => [tool.name, z.object(tool.input)]));
   server.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
     const { name, arguments: args = {} } = request.params;
+    const tool = registered.get(name);
+    const input = inputs.get(name);
+    // The protocol's own error, as its specification asks. Wrong arguments are a tool error, which the model reads and corrects.
+    if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name.slice(0, 100)} not found${hybrid?.hiddenToolHint(name) ?? ""}`);
     try {
-      const tool = registered.get(name);
-      const input = inputs.get(name);
-      if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name} not found${hybrid?.hiddenToolHint(name) ?? ""}`);
       const parsed = input.safeParse(args);
       if (!parsed.success) {
         throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
@@ -863,6 +864,7 @@ function registerHybridTools(server: McpServer, registered: Map<string, Register
   }
   const hybrid = createHybridTools({
     catalogue: CODE_MODE_CATALOGUE,
+    redact: redactSecrets,
     admit: async (signal) => {
       await callMemoryCrystalApi({ path: MCP_TOOLS.crystal_health.route.path, apiKey, body: {}, signal });
     },
@@ -990,6 +992,13 @@ const app = express();
 app.use(hostHeaderValidation([...new Set(allowedHosts)]));
 app.use(express.json({ limit: "1mb" }));
 
+/** The method name for the log. Any other text is a caller's own words, which could hold a secret or fake a log line. */
+function loggedMethod(method: unknown): string {
+  if (method === undefined) return "-";
+  const known = /^(?:initialize|ping|(?:tools|resources|prompts|roots|resources\/templates)\/list|tools\/call|resources\/(?:read|subscribe|unsubscribe)|prompts\/get|completion\/complete|logging\/setLevel|notifications\/[a-z_]{1,20}(?:\/[a-z_]{1,20})?)$/;
+  return typeof method === "string" && known.test(method) ? method : "(unknown method)";
+}
+
 // MCP client compatibility middleware:
 // 1. Patch Accept header — SDK returns 406 unless both application/json and
 //    text/event-stream are present. Some clients (e.g. Codex) send narrower values.
@@ -1006,8 +1015,7 @@ app.use("/mcp", (req, res, next) => {
   }
 
   // Extract MCP method name from JSON-RPC body (if parsed)
-  const mcpMethod =
-    req.body?.method || (Array.isArray(req.body) ? req.body[0]?.method : undefined) || "-";
+  const mcpMethod = loggedMethod(Array.isArray(req.body) ? req.body[0]?.method : req.body?.method);
   const hasAuth = Boolean(req.headers.authorization);
 
   res.on("finish", () => {
@@ -1042,7 +1050,7 @@ app.get("/health", (_req, res) => {
 
 app.post("/mcp", handleMcpRequest);
 app.get("/mcp", (_req, res) => {
-  res.status(405).json({
+  res.status(405).set("Allow", "POST").json({
     jsonrpc: "2.0",
     error: {
       code: -32000,
@@ -1052,7 +1060,7 @@ app.get("/mcp", (_req, res) => {
   });
 });
 app.delete("/mcp", (_req, res) => {
-  res.status(405).json({
+  res.status(405).set("Allow", "POST").json({
     jsonrpc: "2.0",
     error: {
       code: -32000,

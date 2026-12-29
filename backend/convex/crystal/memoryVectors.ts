@@ -9,7 +9,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { isNonKnowledgeBaseMemoryVisibleInChannel } from "./knowledgeBases";
+import { isNonKnowledgeBaseMemoryVisibleInChannel } from "./channelVisibility";
 import { deleteMemoryEmbedding, insertMemoryEmbedding, patchMemoryEmbedding } from "./memoryEmbeddingRefs";
 import { recallWorkChannelVisibilityEnabled } from "./recallEngine/memoryPolicy";
 import { recallHydrationRefsEnabled, uniqueHydrationRef } from "./recallEngine/hydrationRefs";

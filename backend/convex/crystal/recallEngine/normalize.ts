@@ -3,6 +3,7 @@ import { classifyRecallIntent } from "../recallRanking";
 import { resolveKnowledgeBaseAgentId } from "../knowledgeBases";
 import { clampActionRecallLimit, clampHttpRecallLimit, normalizeTagList, resolveDefaultLimit } from "./limits";
 import { presetForMode } from "./presets";
+import { tagList } from "../writeInput";
 import {
   normalizeChannel,
   normalizeMaxContentChars,
@@ -24,8 +25,8 @@ export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeRes
   const scopeToSession = body?.scopeToSession === true && Boolean(sessionKey);
   const { sinceMs: recallSinceMs, beforeMs: recallBeforeMs } = requestTimeWindow(body);
   const mode = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "";
-  const requestedStores = Array.isArray(body?.stores) ? body.stores.map(String) : undefined;
-  const requestedCategories = Array.isArray(body?.categories) ? body.categories.map(String) : undefined;
+  const requestedStores = tagList(body?.stores);
+  const requestedCategories = tagList(body?.categories);
   const agentId = typeof body?.agentId === "string" ? body.agentId.trim() : "";
   const explicitProjectId = await requestProjectId(body?.projectId);
   const { projectId, repoSlug } = await normalizeProjectContext(explicitProjectId, body?.repoSlug);
@@ -41,6 +42,7 @@ export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeRes
     mode,
     requestedStores,
     requestedCategories,
+    requestedTags: tagList(body?.tags),
     agentId,
     explicitProjectId,
     projectId,
@@ -62,6 +64,7 @@ function httpRecallRequest(input: {
   mode: string;
   requestedStores?: string[];
   requestedCategories?: string[];
+  requestedTags?: string[];
   agentId: string;
   explicitProjectId?: string;
   projectId?: string;
@@ -83,10 +86,7 @@ function httpRecallRequest(input: {
     mode: input.mode,
     resolvedStores: input.requestedStores?.length ? input.requestedStores : undefined,
     resolvedCategories: input.requestedCategories?.length ? input.requestedCategories : undefined,
-    requestedTags:
-      Array.isArray(input.body?.tags) && input.body.tags.length > 0
-        ? normalizeTagList(input.body.tags.map(String))
-        : undefined,
+    requestedTags: input.requestedTags?.length ? normalizeTagList(input.requestedTags) : undefined,
     agentId: input.agentId,
     agentPool: input.body?.agentPool ?? "account",
     effectiveAgentId: resolveKnowledgeBaseAgentId(input.agentId, input.channel) || "main",

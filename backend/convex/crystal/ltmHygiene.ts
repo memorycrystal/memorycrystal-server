@@ -37,6 +37,7 @@ import { deleteMemoryVector, getMemoryVector, vectorSearchMemoryIds, type Memory
 import { sanitizeText } from "./leakAudit";
 import { archiveMemoryAndSyncCleanupProjection } from "./cleanupProjection";
 import { agentStampKey } from "./agentStamp";
+import { MAX_TAGS } from "./writeInput";
 
 // Rows carry inline 3072-float embeddings (~24KB each), so page sizes are kept
 // small to stay well under the 8MiB/16k-doc query limits (150 × ~25KB ≈ 3.7MB).
@@ -58,7 +59,6 @@ const TRIVIAL_CONTENT_CHARS = 20;
 const MAX_CLUSTERS_PER_CALL = 20;
 const MAX_ARCHIVES_PER_CALL = 50;
 const MAX_STM_QUEUE_PER_CALL = 200;
-const MERGED_TAGS_CAP = 32;
 const KEEP_RECALL_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 const DIGEST_TITLE_RE = /^(Lesson|Decision|Reflection summary|Open loop):/i;
 
@@ -838,13 +838,16 @@ export const cleanupLtmDuplicateClusters = internalMutation({
         archived += 1;
       }
 
+      if (mergedTags.size > MAX_TAGS) {
+        throw new Error(`cluster ${cluster.canonicalId} would hold ${mergedTags.size} tags, more than ${MAX_TAGS}; leave a memory out of the approved plan`);
+      }
       const survivorPatch: {
         tags: string[];
         strength: number;
         lastAccessedAt: number;
         lastRecalledAt?: number;
       } = {
-        tags: [...mergedTags].slice(0, MERGED_TAGS_CAP),
+        tags: [...mergedTags],
         strength: mergedStrength,
         lastAccessedAt: mergedLastAccessedAt,
       };

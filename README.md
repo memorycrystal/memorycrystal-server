@@ -35,6 +35,7 @@ The button reads `render.yaml` and creates one web service with 2 GB of memory, 
 - Render's free and 512 MB plans are too small, and the free plan has no disk.
 - The disk can grow later but not shrink, and the service cannot change region. To choose the region, copy this repository and add `region:` to `render.yaml` first.
 - Render stops the old version before it starts the new one, so expect a short interruption on each deploy.
+- Render puts its own firewall in front of every service. It answers some requests with `403` and an HTML page that says "Blocked" before they reach your server, for example a memory whose text contains `../../etc/passwd` or a similar attack pattern. Nothing is saved then. If you want to store notes about server security or operations word for word, use Railway or Docker, or describe the pattern in words.
 - The server does not use a Render Postgres, Supabase or storage bucket. Everything is on its own disk.
 
 ## Run it anywhere else
@@ -43,22 +44,27 @@ Any Linux computer with Docker (x64 or arm64) works. The volume must be a local 
 
 ```bash
 docker build -t memory-crystal .
+[ -e ~/.memory-crystal-server.env ] || (umask 077; echo "MEMORY_CRYSTAL_API_KEY=$(openssl rand -hex 32)" > ~/.memory-crystal-server.env)
 docker run -d --name memory-crystal --restart unless-stopped --stop-timeout 30 \
   -p 127.0.0.1:8080:8080 -v memory-crystal:/data \
-  -e MEMORY_CRYSTAL_API_KEY="$(openssl rand -hex 32)" memory-crystal
+  --env-file ~/.memory-crystal-server.env memory-crystal
 ```
 
-The command creates the key. To read it back, run this where nobody else sees your screen, because it prints the key:
+The second line creates the key in `~/.memory-crystal-server.env`, a file that only your account can read. The key never appears on the screen. To use it for an app on the same computer, load it into the shell:
 
 ```bash
-docker exec memory-crystal printenv MEMORY_CRYSTAL_API_KEY
+. ~/.memory-crystal-server.env
+claude mcp add --transport http memory-crystal http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $MEMORY_CRYSTAL_API_KEY"
 ```
+
+Keep the file: you need it for each update. Other settings, such as `CRYSTAL_TOOL_MODE=hybrid`, go into it too, one per line.
 
 Put HTTPS in front of it before you use it from another computer: the key travels with every request.
 
 ## Connect your apps
 
-The address is `https://YOUR-DOMAIN/mcp`, and every request needs the header `Authorization: Bearer YOUR_KEY`. The key is the variable `MEMORY_CRYSTAL_API_KEY` in your hosting dashboard.
+The address is `https://YOUR-DOMAIN/mcp`, and every request needs the header `Authorization: Bearer YOUR_KEY`. The key is the variable `MEMORY_CRYSTAL_API_KEY` in your hosting dashboard, or in the file you made for Docker.
 
 ```bash
 claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header "Authorization: Bearer YOUR_KEY"
@@ -73,7 +79,7 @@ Memory Crystal's own plugins and hooks can use this server too, with the address
 ## Good to know
 
 - **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory is then read in short parts, so that a detail near its end is found too. That takes up to about a minute for the longest ones.
-- **Speed.** On one core, an idle server answers a new recall in 0.4 to 1 second and a repeated one in 0.2 to 0.5 seconds, network included. Recalls sent at the same moment share the processor: four at once take 1.5 to 3 seconds each on Render's 1 CPU plan. Choose two or more cores if many agents work at once.
+- **Speed.** On one core, an idle server answers a new recall in 0.4 to 1 second and a repeated one in 0.2 to 0.6 seconds, network included. Requests sent at the same moment share the processor: four recalls at once take 2 to 3.5 seconds each on Render's 1 CPU plan. Choose two or more cores if many agents work at once.
 - **After a crash or a forced stop,** stored memories are safe. One that the model had not read yet appears in recall within about a minute of the restart.
 - **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (long runs of invisible characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
 - **Repeats are merged.** Saving the same title and text again returns the existing memory. So does text that differs only in filler words, capitals or closing punctuation: some time after the save, usually seconds, the copy is archived under the older memory. Shorter or reworded versions, different facts, numbers, dates and names are kept apart.
@@ -88,19 +94,22 @@ Memory Crystal's own plugins and hooks can use this server too, with the address
 
 ## Update
 
-Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. With Docker, keep the key and replace the container on the same volume:
+Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. With Docker, replace the container on the same volume:
 
 ```bash
 git pull
 docker build -t memory-crystal .
-MEMORY_CRYSTAL_API_KEY="$(docker exec memory-crystal printenv MEMORY_CRYSTAL_API_KEY)"
 docker stop memory-crystal && docker rm memory-crystal
 docker run -d --name memory-crystal --restart unless-stopped --stop-timeout 30 \
   -p 127.0.0.1:8080:8080 -v memory-crystal:/data \
-  -e MEMORY_CRYSTAL_API_KEY="$MEMORY_CRYSTAL_API_KEY" memory-crystal
+  --env-file ~/.memory-crystal-server.env memory-crystal
 ```
 
-If you set `CRYSTAL_TOOL_MODE` or another variable, add it to the last command again.
+If you started your server without this file, create it from the running container first. The command does not show the key. Add any other variables you set, such as `CRYSTAL_TOOL_MODE`, to the file.
+
+```bash
+(umask 077; docker exec memory-crystal printenv MEMORY_CRYSTAL_API_KEY | sed 's/^/MEMORY_CRYSTAL_API_KEY=/' > ~/.memory-crystal-server.env)
+```
 
 On its next start the server updates the database schema and keeps your memories. Take a backup first. Going back to an older version after an update is not supported.
 
@@ -114,6 +123,8 @@ On its next start the server updates the database schema and keeps your memories
 ## Troubleshooting
 
 `GET /health` answers `200` when everything runs and `503` while starting. The service log says what it is doing, and names the problem if it stops. If one part fails, the whole container restarts by itself.
+
+A `403` with an HTML page that says "Blocked" on Render comes from [Render's firewall](#deploy-on-render), not from this server.
 
 ## Licences
 
