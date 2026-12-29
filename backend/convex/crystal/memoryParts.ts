@@ -1,16 +1,20 @@
 /**
- * Part vectors for long memories, local Ollama profiles only.
+ * Part vectors, local Ollama profiles only.
  *
  * A local embedding model reads about 2,048 tokens and turns them into one vector, so a fact further down a long
  * memory, or one sentence among many, is not found by meaning. A long memory therefore also gets one vector for each
  * part of its text. Recall searches both and keeps a memory's best score. Hosted deployments never write or read these
  * rows. memoryPartEmbedder.ts makes the vectors; this module stays small because recall loads it.
+ *
+ * With embeddinggemma a shorter memory of several sentences gets a vector for each of them too. One vector mixes the
+ * sentences, so a question about one of them can rank a memory on a neighbouring topic first. On the two 80-memory sets
+ * the right memory came first in 0.95 instead of 0.93 and in 0.94 instead of 0.92 of the questions.
  */
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { resolveLocalEmbeddingProfile, type LocalOllamaProfile } from "./localEmbeddings";
+import { localRecallTuning, resolveLocalEmbeddingProfile, type LocalOllamaProfile } from "./localEmbeddings";
 import { getMemoryEffectiveText } from "./memoryText";
 import { sha256Hex } from "./crypto";
 
@@ -24,7 +28,13 @@ const PART_CHARS = 800;
 const PART_OVERLAP = 120;
 /** Enough for the longest memory that a save accepts (50,000 characters). */
 const MAX_PARTS = 120;
-const PART_SEARCH_LIMIT = 48;
+const PART_SEARCH_LIMIT = 64;
+/** A shorter sentence is embedded together with the next one. */
+const SENTENCE_MINIMUM = 80;
+/** At most about this many parts for a memory below PART_TEXT_MINIMUM. */
+const SENTENCE_PARTS = 6;
+/** The parts of a short memory only refine its rank, so they wait until a burst of saves and the recalls after it are over. */
+const SENTENCE_DELAY_MS = 20_000;
 
 /** The profile when this deployment keeps part vectors, else null. */
 export function memoryPartsProfile(): LocalOllamaProfile | null {
@@ -33,7 +43,30 @@ export function memoryPartsProfile(): LocalOllamaProfile | null {
   return profile?.kind === "ollama" && profile.nativeDimensions === PART_DIMENSIONS ? profile : null;
 }
 
-export const needsParts = (text: string): boolean => text.length >= PART_TEXT_MINIMUM;
+type TextPart = { start: number; end: number; text: string };
+
+/** The sentences of a short text, small ones joined. One part would only repeat the memory's own vector. */
+export function splitIntoSentences(text: string): TextPart[] {
+  const least = Math.max(SENTENCE_MINIMUM, Math.ceil(text.length / SENTENCE_PARTS));
+  const parts: TextPart[] = [];
+  let start = 0;
+  const add = (end: number) => {
+    if (text.slice(start, end).trim()) parts.push({ start, end, text: text.slice(start, end) });
+    start = end;
+  };
+  for (const match of text.matchAll(/[.!?]\s+|[。！？]|\n+/g)) {
+    const end = match.index + match[0].length;
+    if (end - start >= least && text.length - end >= least) add(end);
+  }
+  add(text.length);
+  return parts.length > 1 ? parts : [];
+}
+
+/** The parts a memory gets a vector for. Knowledge base chunks are already cut to size. */
+export function memoryParts(memory: { knowledgeBaseId?: unknown }, text: string): TextPart[] {
+  if (text.length >= PART_TEXT_MINIMUM) return splitIntoParts(text);
+  return localRecallTuning()?.sentenceParts && memory.knowledgeBaseId === undefined ? splitIntoSentences(text) : [];
+}
 
 /** The text a memory's own vector is made from. */
 export function mainVectorText(text: string): string {
@@ -56,8 +89,8 @@ function cutAt(text: string, start: number, size: number): { text: string; end: 
 }
 
 /** Overlapping parts that cover the text in order. A fact on a border is whole in one of its two parts. */
-export function splitIntoParts(text: string): Array<{ start: number; end: number; text: string }> {
-  const parts: Array<{ start: number; end: number; text: string }> = [];
+export function splitIntoParts(text: string): TextPart[] {
+  const parts: TextPart[] = [];
   let start = 0;
   while (start < text.length && parts.length < MAX_PARTS) {
     const part = cutAt(text, start, PART_CHARS);
@@ -86,8 +119,9 @@ export async function deleteMemoryParts(ctx: any, memoryId: Id<"crystalMemories"
 export async function refreshMemoryParts(ctx: any, memory: Doc<"crystalMemories">): Promise<void> {
   if (!memoryPartsProfile()) return;
   await deleteMemoryParts(ctx, memory._id);
-  if (!needsParts(getMemoryEffectiveText(memory))) return;
-  await ctx.scheduler.runAfter(0, internal.crystal.memoryPartEmbedder.embedMemoryParts, { memoryId: memory._id, attempt: 0 });
+  const text = getMemoryEffectiveText(memory);
+  if (memoryParts(memory, text).length === 0) return;
+  await ctx.scheduler.runAfter(text.length >= PART_TEXT_MINIMUM ? 0 : SENTENCE_DELAY_MS, internal.crystal.memoryPartEmbedder.embedMemoryParts, { memoryIds: [memory._id], attempt: 0 });
 }
 
 export async function syncMemoryPartScope(ctx: any, memoryId: Id<"crystalMemories">, recallScope: string | undefined): Promise<void> {
@@ -104,11 +138,12 @@ export const partSource = internalQuery({
     const memory = await ctx.db.get(memoryId);
     if (!memory || memory.archived) return null;
     const text = getMemoryEffectiveText(memory);
-    if (!needsParts(text)) return null;
+    const parts = memoryParts(memory, text);
+    if (parts.length === 0) return null;
     const textHash = await sha256Hex(text);
     const existing = await ctx.db.query("localMemoryPartEmbeddings").withIndex("by_memoryId", (q) => q.eq("memoryId", memoryId)).first();
     if (existing?.textHash === textHash) return null;
-    return { userId: memory.userId, title: memory.title, text, textHash };
+    return { userId: memory.userId, title: memory.title, parts, textHash };
   },
 });
 
@@ -137,7 +172,14 @@ export const replaceMemoryParts = internalMutation({
   },
 });
 
-export type MemoryPartHit = { memoryId: Id<"crystalMemories">; score: number; passage?: string; memory?: Record<string, any> };
+export type MemoryPartHit = {
+  memoryId: Id<"crystalMemories">;
+  score: number;
+  passage?: string;
+  /** Set for a sentence of a short memory, which counts together with the whole. */
+  sentence?: true;
+  memory?: Record<string, any>;
+};
 
 /** Each found memory once, with its best part. The memory row decides what the caller may see, not the filter. */
 export const hydratePartHits = internalQuery({
@@ -162,11 +204,13 @@ export const hydratePartHits = internalQuery({
       if (args.excludeKnowledgeBase && memory.knowledgeBaseId !== undefined) continue;
       if (args.knowledgeBaseId && memory.knowledgeBaseId !== args.knowledgeBaseId) continue;
       const { embedding: _embedding, ...rest } = memory;
+      const text = getMemoryEffectiveText(memory);
+      const sentence = text.length < PART_TEXT_MINIMUM;
       hits.set(part.memoryId, {
         memoryId: memory._id,
         score: args.scores[index] ?? 0,
-        // The first part is the start of the content, which every result shows.
-        ...(part.start > 0 ? { passage: getMemoryEffectiveText(memory).slice(part.start, part.end).trim() } : {}),
+        // The first part is the start of the content, which every result shows. A short memory is shown whole.
+        ...(sentence ? { sentence: true as const } : part.start > 0 ? { passage: text.slice(part.start, part.end).trim() } : {}),
         ...(args.includeMemory ? { memory: rest } : {}),
       });
     }
@@ -204,15 +248,23 @@ export async function searchMemoryParts(
   });
 }
 
-/** Each memory once with its better score, best first. The passage is kept only when the part won. */
+/**
+ * Each memory once, best first. A long memory keeps its better score, and the passage only when the part won. A sentence
+ * of a short memory lifts the memory's score half way to its own: alone it lacks the context that the whole has.
+ */
 export function mergePartHits<T extends { memoryId: Id<"crystalMemories">; score: number }>(
   hits: T[], parts: MemoryPartHit[],
-): Array<T | MemoryPartHit> {
+): Array<T | Omit<MemoryPartHit, "sentence">> {
   if (parts.length === 0) return hits;
-  const merged = new Map<string, T | MemoryPartHit>(hits.map((hit) => [String(hit.memoryId), hit]));
-  for (const part of parts) {
+  const merged = new Map<string, T | Omit<MemoryPartHit, "sentence">>(hits.map((hit) => [String(hit.memoryId), hit]));
+  // A memory outside the search window scored at most as much as the last one inside it.
+  const least = hits.reduce((low, hit) => Math.min(low, hit.score), Infinity);
+  for (const { sentence, ...part } of parts) {
     const whole = merged.get(String(part.memoryId));
-    if (!whole || part.score > whole.score) merged.set(String(part.memoryId), part);
+    if (sentence) {
+      const score = Math.min(part.score, (part.score + (whole?.score ?? Math.min(least, part.score))) / 2);
+      if (!whole || part.score > whole.score) merged.set(String(part.memoryId), { ...(whole ?? part), score });
+    } else if (!whole || part.score > whole.score) merged.set(String(part.memoryId), part);
   }
   return [...merged.values()].sort((left, right) => right.score - left.score);
 }

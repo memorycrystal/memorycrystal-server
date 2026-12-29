@@ -193,7 +193,7 @@ const scopeFields = {
 export const crystal_recall: ToolContract = {
   name: "crystal_recall",
   title: "Recall memories",
-  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: prefer that one. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
+  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
   annotations: READS,
@@ -264,6 +264,8 @@ export const crystal_update: ToolContract = {
     channel: z.string().optional().describe("New stored channel for the memory (re-homes it); use scopeChannel for visibility scope"),
     scopeChannel: z.string().optional().describe("Channel or peer scope for visibility enforcement; the stored channel is unchanged"),
     agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility"),
+    projectId: z.string().optional().describe("Visibility scope: a memory of another project is not found. The stored project is unchanged"),
+    repoSlug: z.string().optional().describe("Repository slug, as another way to name the project"),
     allowRedactedContent: z
       .boolean()
       .optional()
@@ -295,6 +297,8 @@ export const crystal_supersede: ToolContract = {
     channel: z.string().optional().describe("Stored channel for the successor (defaults to the old memory's channel); use scopeChannel for visibility scope"),
     scopeChannel: z.string().optional().describe("Channel or peer scope for visibility enforcement on the old memory"),
     agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility"),
+    projectId: z.string().optional().describe("Visibility scope on the old memory: a memory of another project is not found. The stored project is unchanged"),
+    repoSlug: z.string().optional().describe("Repository slug, as another way to name the project"),
     reason: z.string().optional().describe("Reason for superseding the old memory"),
     allowRedactedContent: z
       .boolean()
@@ -391,6 +395,8 @@ export const crystal_forget: ToolContract = {
     reason: z.string().optional().describe("Optional reason recorded with the archive or delete"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
     agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility"),
+    projectId: z.string().optional().describe("Visibility scope: a memory of another project is not found. The stored project is unchanged"),
+    repoSlug: z.string().optional().describe("Repository slug, as another way to name the project"),
   },
 };
 
@@ -470,6 +476,8 @@ export const crystal_trace: ToolContract = {
     memoryId: z.string().min(1).describe("The memory ID to trace"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
     agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility"),
+    projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Memories of other projects are left out"),
+    repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
   },
 };
 

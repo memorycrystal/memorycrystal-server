@@ -5,7 +5,7 @@ import { agentLayerValidator, agentLayerRefillEnabled, inAgentLayer } from "./re
 import { projectDerivationValidator, type ProjectIdentity } from "./projectIdentity";
 import { boundSnapshotMessages } from "./snapshots";
 import { agentStampKey, normalizeAgentStamp as normalizeAgentIdForMetadata, preservedMetadataOrThrow } from "./agentStamp";
-import { findSameStampExactDuplicate } from "./exactDuplicate";
+import { findSameStampExactDuplicate, unionTags } from "./exactDuplicate";
 import { createMessagePagePorts } from "./recallEngine/messageQueries";
 import { createEmbedPort } from "./recallEngine/embedPort";
 import { createRerankPort, recallRerankModel, requestRerank } from "./recallEngine/rerankPort";
@@ -896,8 +896,16 @@ async function isMemoryVisibleForRequestChannel(
   channel?: string,
   agentId?: string,
   project?: ProjectIdentity,
+  /** Also accept a memory left over from a deleted knowledge base, so that it can be removed for good. */
+  { includeDeletedKnowledgeBases = false }: { includeDeletedKnowledgeBases?: boolean } = {},
 ): Promise<boolean> {
   const effectiveChannel = normalizeChannel(channel);
+  // As in recall, a request for one project never returns another project's memory, whatever its channel.
+  const decision = await decideMemoryProject(
+    project ?? {},
+    memoryProjectIdentity(memory),
+  );
+  if (!decision.include) return false;
   if (memory?.knowledgeBaseId) {
     const visibleKnowledgeBases = await ctx
       .runQuery(
@@ -910,6 +918,7 @@ async function isMemoryVisibleForRequestChannel(
           agentId:
             resolveKnowledgeBaseAgentId(agentId, effectiveChannel) || "main",
           channel: effectiveChannel,
+          includeInactive: includeDeletedKnowledgeBases,
         },
       )
       .catch(async (err: unknown) => {
@@ -925,12 +934,8 @@ async function isMemoryVisibleForRequestChannel(
       isKnowledgeBaseChunkVisibleInChannel(memory?.channel, effectiveChannel)
     );
   }
-  const decision = await decideMemoryProject(
-    project ?? {},
-    memoryProjectIdentity(memory),
-  );
   return isRecallMemoryVisible(memory?.channel, effectiveChannel, {
-    sameProject: decision.include && decision.sameProject,
+    sameProject: decision.sameProject,
   });
 }
 
@@ -1547,19 +1552,14 @@ export const captureMemory = internalMutation({
       channel: args.channel,
       stampKey: agentStampKey(args.metadata),
       metadata: args.metadata ?? "",
+      tags: args.tags,
     });
 
     if (duplicate) {
       const now = Date.now();
       const nextStrength = Math.max(duplicate.strength ?? 0, 0.8);
       // ILL-108 G2 — recompute coreTier when tags are merged (add core → true, remove → undefined).
-      const mergedTags = Array.from(
-        new Set(
-          [...(duplicate.tags ?? []), ...args.tags]
-            .map((tag) => tag.trim().toLowerCase())
-            .filter(Boolean),
-        ),
-      );
+      const mergedTags = unionTags(duplicate.tags, args.tags);
       const nextCoreTier = mergedTags.some((tag) => tag.toLowerCase() === "core")
         ? true
         : undefined;
@@ -3101,6 +3101,9 @@ export const mcpDescribeSession = mcpHttpAction(async (ctx, request) => {
   });
 });
 
+/** Text that an agent reads back, without secrets. Other values stay as they are. */
+const maskedText = <T,>(value: T): T | string => (typeof value === "string" ? redactSecrets(value) : value);
+
 function shapeCheckpointForHttp(checkpoint: any) {
   const memoryCount = typeof checkpoint.memoryCount === "number"
     ? checkpoint.memoryCount
@@ -3110,18 +3113,16 @@ function shapeCheckpointForHttp(checkpoint: any) {
   return {
     id: checkpoint._id,
     checkpointId: checkpoint._id,
-    label: checkpoint.label,
-    description: checkpoint.description,
+    label: maskedText(checkpoint.label),
+    description: maskedText(checkpoint.description),
     createdAt: checkpoint.createdAt,
     createdBy: checkpoint.createdBy,
     channel: checkpoint.channel,
     sessionKey: checkpoint.sessionKey,
     // Built from snapshotted memory titles/content (checkpoints.ts), so it is
     // memory-derived text and gets the same redaction as memory reads.
-    semanticSummary: typeof checkpoint.semanticSummary === "string"
-      ? redactSecrets(checkpoint.semanticSummary)
-      : checkpoint.semanticSummary,
-    tags: checkpoint.tags ?? [],
+    semanticSummary: maskedText(checkpoint.semanticSummary),
+    tags: (checkpoint.tags ?? []).map(maskedText),
     memoryCount,
     kind: checkpoint.kind ?? "memory_checkpoint",
     createdVia: checkpoint.createdVia,
@@ -3950,8 +3951,8 @@ const wakeHandler = mcpHttpAction(async (ctx, request) => {
     lastCheckpoint: lastCheckpoint
       ? {
           id: lastCheckpoint._id,
-          label: lastCheckpoint.label,
-          description: lastCheckpoint.description,
+          label: maskedText(lastCheckpoint.label),
+          description: maskedText(lastCheckpoint.description),
           createdAt: lastCheckpoint.createdAt,
         }
       : null,
@@ -6052,7 +6053,7 @@ export const mcpForget = mcpHttpAction(async (ctx, request) => {
   if (!memory || memory.userId !== auth.userId) {
     return json({ error: "Memory not found" }, 404);
   }
-  if (!(await isMemoryVisibleForRequestChannel(ctx, memory, requestChannel, requestAgentId, await memoryVisibilityProject(body)))) {
+  if (!(await isMemoryVisibleForRequestChannel(ctx, memory, requestChannel, requestAgentId, await memoryVisibilityProject(body), { includeDeletedKnowledgeBases: true }))) {
     return json({ error: "Memory not found" }, 404);
   }
 

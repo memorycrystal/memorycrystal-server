@@ -220,13 +220,80 @@ function onlyAddsWords(newer: string, older: string): boolean {
   return position === short.length && added.length > 0 && !added.some((word) => NEGATION.has(word));
 }
 
+/** A verb that divides a sentence into its subject and what it says: "The router in Oslo is ...", "Priya wears ...". */
+const DIVIDES = /^(?:is|are|was|were|has|have|had|will|costs?|equals|:|=|\p{L}{2,}[^s\P{L}]s)$/u;
+/** The slot after one of these holds what the sentence says, not what it is about: "We use Ana's scanner". */
+const ALREADY_SAID = /^(?:is|are|was|were|has|have|had|will|costs?|equals|:|=|i|we|they|you|he|she|it)$/;
+/** "The router in Oslo", "the contract with Fennel": the word that ties a name to the subject. */
+const TIES_TO_SUBJECT = /^(?:in|at|on|for|of|with)$/;
+const ARTICLE = /^(?:the|our|my|your|their|his|her|a|an)$/;
+
+type Slot = { at: number; left: string[]; right: string[] };
+
+/** Where two sentences differ, in order. `at` counts the shared words before the slot. */
+function differences(a: string[], b: string[]): { shared: string[]; slots: Slot[] } {
+  const same = (i: number, j: number) => a[i].toLowerCase() === b[j].toLowerCase();
+  const length = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      length[i][j] = same(i, j) ? length[i + 1][j + 1] + 1 : Math.max(length[i + 1][j], length[i][j + 1]);
+    }
+  }
+  const shared: string[] = [];
+  const slots: Slot[] = [];
+  let slot: Slot | undefined;
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && same(i, j)) {
+      shared.push(a[i].toLowerCase());
+      slot = undefined;
+      i += 1;
+      j += 1;
+      continue;
+    }
+    if (!slot) slots.push(slot = { at: shared.length, left: [], right: [] });
+    if (j >= b.length || i < a.length && length[i + 1][j] >= length[i][j + 1]) slot.left.push(a[i++]);
+    else slot.right.push(b[j++]);
+  }
+  return { shared, slots };
+}
+
+/**
+ * True when both texts say the same kind of thing about two subjects: "The router in Oslo is at 10.0.4.1" and "The router
+ * in Bergen is at 10.0.7.1". Under one title, "Router address", only the sentence tells them apart. "The lead developer is
+ * Ana" and "... is Ben" have one subject, and so have "Petra is our accountant" and "Jonas is our accountant".
+ */
+function describeDifferentSubjects(newer: DatedText, older: DatedText): boolean {
+  if (CHANGE.test(newer.text) || newer.text.length > MAX_UPDATE_CHARS || older.text.length > MAX_UPDATE_CHARS) return false;
+  const [a, b] = [newer, older].map(({ text }) =>
+    text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0].match(/[\p{L}\p{N}]+(?:['’.,:@/_-]+[\p{L}\p{N}]+)*|[:=]/gu) ?? []);
+  const { shared, slots } = differences(a, b);
+  const names = (words: string[], pattern: RegExp) =>
+    words.some((word) => pattern.test(word) && !VALUE_WORD.test(word.toLowerCase()) && !STOPWORDS.has(word.toLowerCase()));
+  return slots.some((slot, index) => {
+    if (!names(slot.left, /\p{L}/u) || !names(slot.right, /\p{L}/u)) return false;
+    const before = shared.slice(0, slot.at);
+    const tie = ARTICLE.test(before[before.length - 1] ?? "") ? before[before.length - 2] : before[before.length - 1];
+    // A date is not a second value: "Ana leads the team since May".
+    const values = slots.filter((other, position) => position !== index && other.left.length > 0 && other.right.length > 0 &&
+      !/^(?:since|from|until|starting)$/.test(shared[other.at - 1] ?? ""));
+    if (before.some((word) => ALREADY_SAID.test(word))) {
+      return /^(?:for|of)$/.test(tie ?? "") && values.length > 0 && names(slot.left, /^\p{Lu}/u) && names(slot.right, /^\p{Lu}/u);
+    }
+    const rest = shared.slice(slot.at, slots[index + 1]?.at ?? shared.length);
+    if (!rest.some((word) => DIVIDES.test(word)) || /^(?:from|to|by)$/.test(tie ?? "")) return false;
+    if (TIES_TO_SUBJECT.test(tie ?? "")) return true;
+    return values.length > 0 && !(/^(?:is|are|was|were)$/.test(rest[0]) && ARTICLE.test(rest[1] ?? ""));
+  });
+}
+
 /**
  * True when both titles name the same subject, apart from words such as "new" and "updated", and the newer text gives it
- * another value. Titles and texts with the same words in another order state different facts.
+ * another value. Texts with the same words in another order, or about two subjects, state different facts.
  */
 export function newVersionByTitle(newer: DatedText, older: DatedText): boolean {
   const subject = [...subjectWords(newer.title)].join(" ");
   return subject !== "" && subject === [...subjectWords(older.title)].join(" ") &&
     !isOnlyProposal(newer) && !nameSiblings(newer, older) && !keepsOldValue(newer, older) &&
+    !describeDifferentSubjects(newer, older) &&
     !sameWordsReordered(newer.text, older.text) && !onlyAddsWords(newer.text, older.text);
 }

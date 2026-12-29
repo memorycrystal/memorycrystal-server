@@ -49,7 +49,7 @@ export const HYBRID_TOOLS = {
     name: "execute",
     title: "Run Memory Crystal code",
     description:
-      "Run JavaScript (an async function body or an expression) in a sandbox that calls Memory Crystal as await crystal.<method>(args); find methods with search. Returns the JSON value the code returns. Time, memory and calls are limited, and methods that delete, overwrite or re-scope data are not available.",
+      "Run JavaScript (an async function body or an expression) in a sandbox that calls Memory Crystal as await crystal.<method>(args); find methods with search. Returns the JSON value the code returns, or a preview when it is over 24,000 characters, so return a long text in slices. Time, memory and calls are limited, and methods that delete, overwrite or re-scope data are not available.",
     input: {
       code: z.string().min(1).max(DEFAULT_LIMITS.maxCodeChars).describe("JavaScript that returns a JSON-serializable value."),
     },

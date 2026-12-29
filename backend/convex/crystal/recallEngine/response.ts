@@ -114,7 +114,9 @@ export function shapeRecallMemoryForHttp<T extends Record<string, any>>(memory: 
 }
 
 export function shapeAssetContextForHttp<T extends Record<string, any>>(asset: T): T {
-  return redactStringFields(asset, ["title", "summary", "extractedText", "transcript"]);
+  const shaped = redactStringFields(asset, ["title", "summary", "extractedText", "transcript"]);
+  if (!Array.isArray(asset.tags)) return shaped;
+  return { ...shaped, tags: asset.tags.map((tag: unknown) => (typeof tag === "string" ? redactSecrets(tag) : tag)) };
 }
 
 // ILL-1241: `maxContentChars` cuts each returned memory's content to an excerpt so hooks inject less. Search,
@@ -201,9 +203,11 @@ function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any
     localTuning,
   });
   const coverage = diagnose(ranked);
-  const limit = localTuning?.weakResultLimit;
+  const limits = localTuning?.weakResultLimit;
   const filtered = filtersApplied.some((name) => name !== "channel" && name !== "sessionKey");
-  if (limit === undefined || coverage.quality !== "weak" || filtered) return { memories: ranked, coverage };
+  if (!limits || coverage.quality !== "weak" || filtered) return { memories: ranked, coverage };
+  const best = Math.max(0, ...ranked.filter((memory) => !memory.knowledgeBaseId).map((memory) => memory.score ?? 0));
+  const limit = best >= limits.someFrom ? limits.some : limits.few;
   let own = 0;
   const memories = ranked.filter((memory) => memory.knowledgeBaseId || ++own <= limit);
   return { memories, coverage: memories.length < ranked.length ? diagnose(memories) : coverage };

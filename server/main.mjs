@@ -15,12 +15,14 @@ import { removeTree } from "../local/src/convex-backend/remove-tree.mjs";
 import { HOME_LAYOUT, initLocalMemoryCrystal } from "../local/src/local/init.mjs";
 import { ConfigError, INTERNAL_PORTS, readConfig } from "./config.mjs";
 import { createGateway } from "./gateway.mjs";
+import { createModelQueue } from "./model-queue.mjs";
 import { clearLeftoverRuns } from "./recovery.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OLLAMA_ROOT = "/opt/ollama";
 /** The model a new server starts with. It never changes afterwards: stored vectors only compare with the model that made them. */
 const NEW_SERVER_MODEL = "embeddinggemma:300m-qat-q8_0";
+/** The model behind its queue, so a recall never waits for a burst of saves. */
 const OLLAMA_URL = `http://127.0.0.1:${INTERNAL_PORTS.ollama}`;
 const log = (message) => console.log(`[memory-crystal] ${message}`);
 
@@ -108,12 +110,15 @@ async function databaseProgram(cacheDir) {
 
 async function start(config, state) {
   startChild("ollama", join(OLLAMA_ROOT, "bin/ollama"), ["serve"], {
-    OLLAMA_HOST: `127.0.0.1:${INTERNAL_PORTS.ollama}`, OLLAMA_MODELS: join(OLLAMA_ROOT, "models"),
+    OLLAMA_HOST: `127.0.0.1:${INTERNAL_PORTS.model}`, OLLAMA_MODELS: join(OLLAMA_ROOT, "models"),
     OLLAMA_NO_CLOUD: "1", OLLAMA_NOPRUNE: "1", OLLAMA_NUM_PARALLEL: "1", OLLAMA_MAX_LOADED_MODELS: "1",
     // Without this the model starts a thread per CPU of the host (48 on Railway), and one short embedding takes most of a minute.
     // Several threads wait for each other by spinning: on a busy shared host four of them used ten times the CPU and were slower.
     LLAMA_ARG_THREADS: "1",
   }, isModelNoise);
+  const modelQueue = createModelQueue({ target: INTERNAL_PORTS.model });
+  modelQueue.once("error", (error) => stop(1, `the model queue failed: ${error.message}`));
+  modelQueue.listen(INTERNAL_PORTS.ollama, "127.0.0.1");
   if (config.container) {
     const { cleared, left } = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), { acquireFileLock, removeTree });
     if (left.length > 0) log(`Could not delete the temporary files of an earlier run (${left.join(", ")}). They only use disk space.`);
@@ -153,6 +158,7 @@ async function start(config, state) {
   startChild("mcp bridge", process.execPath, [join(root, "mcp/dist/index.js")], {
     HOST: "127.0.0.1", PORT: String(INTERNAL_PORTS.bridge), MEMORY_CRYSTAL_API_URL: result.siteUrl, NODE_ENV: "production",
     CRYSTAL_EXECUTE_TIMEOUT_MS: "20000", // one shared CPU: several calls at the same moment wait for each other
+    MCP_CALLER_VERIFIED: "1", // the gateway checked the key, and nothing outside this container reaches the bridge
     ...(config.toolMode && { CRYSTAL_TOOL_MODE: config.toolMode }),
   });
   await waitFor("The MCP bridge", bridgeHealthy, 30_000);

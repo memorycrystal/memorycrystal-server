@@ -1,6 +1,7 @@
 import { stableUserId } from "./auth";
 import { agentStampKey, preservedMetadataOrThrow } from "./agentStamp";
-import { findSameStampExactDuplicate } from "./exactDuplicate";
+import { findSameStampExactDuplicate, inSameProject, unionTags } from "./exactDuplicate";
+import { MAX_TAGS } from "./writeInput";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
 import { internal } from "../_generated/api";
@@ -230,6 +231,8 @@ async function findExactDuplicateMemory(
     source: string;
     contentHash: string;
     stampKey: string | null;
+    metadata?: string;
+    tags?: string[];
   },
 ) {
   const hashed = await findSameStampExactDuplicate(ctx, {
@@ -239,6 +242,8 @@ async function findExactDuplicateMemory(
     content: args.content,
     channel: args.channel,
     stampKey: args.stampKey,
+    metadata: args.metadata ?? "",
+    tags: args.tags ?? [],
   });
   if (hashed) return hashed;
 
@@ -259,7 +264,9 @@ async function findExactDuplicateMemory(
         memory.content === args.content &&
         (memory.channel ?? null) === (args.channel ?? null) &&
         memory.source === args.source &&
-        agentStampKey(memory.metadata) === args.stampKey
+        agentStampKey(memory.metadata) === args.stampKey &&
+        inSameProject(memory, { metadata: args.metadata }) &&
+        unionTags(memory.tags, args.tags).length <= Math.max(MAX_TAGS, memory.tags?.length ?? 0)
     ) ?? null
   );
 }
@@ -295,6 +302,8 @@ export const createMemory = mutation({
       source: args.source ?? "conversation",
       contentHash,
       stampKey: agentStampKey(args.metadata),
+      metadata: args.metadata,
+      tags: args.tags,
     });
 
     if (duplicate) {
@@ -407,6 +416,8 @@ export const createMemoryInternal = internalMutation({
       source: args.source ?? "conversation",
       contentHash,
       stampKey: agentStampKey(args.metadata),
+      metadata: args.metadata,
+      tags: args.tags,
     });
 
     if (duplicate) {

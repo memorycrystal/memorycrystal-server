@@ -94,8 +94,10 @@ export type LocalRecallTuning = Readonly<{
   updateGapLimit?: number;
   /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
   strongVectorAlone?: number;
-  /** The most memories an unfiltered recall returns when no result is strong. */
-  weakResultLimit?: number;
+  /** The most memories an unfiltered recall returns when no result is strong: `few`, or `some` when the best one scores `someFrom`. */
+  weakResultLimit?: { few: number; some: number; someFrom: number };
+  /** A short memory of several sentences also gets a vector for each of them (memoryParts.ts). */
+  sentenceParts?: true;
 }>;
 /**
  * The task prefixes nomic-embed-text was trained with (its model card requires them). Measured with the same weights
@@ -134,7 +136,8 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   allTermsRelevance: 0.45,
   joinThousands: true,
   updateGapLimit: 0.25,
-  weakResultLimit: 5,
+  weakResultLimit: { few: 3, some: 5, someFrom: 0.5 },
+  sentenceParts: true,
 };
 
 /** The active local model's recall tuning, or undefined (hosted and every other profile: the hosted rules). */

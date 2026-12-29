@@ -21,17 +21,30 @@ const SAME_WORD = new Map<string, string>([
  */
 const TOKEN = /(?<![\p{L}\p{N}])\.\p{N}+|[\p{L}\p{N}\p{M}]+(?:[.,:/_'-][\p{L}\p{N}\p{M}]+)*|(?<=\p{N})["']|!(?=[\p{L}\p{N}=])|\.{2,}(?=[\p{L}\p{N}])|[^\s\p{L}\p{N}.,;:!"'()“”„«»‹›‘‚…¿¡]/gu;
 
-function tokensOf(text: string): string[] {
+/**
+ * `title` compares ordinary words without their case: titles are often in title case. In a text, "Polish" and "polish"
+ * or "Makefile" and "makefile" are different words; only the capital that starts a sentence says nothing.
+ */
+function tokensOf(text: string, kind: "title" | "text" = "text"): string[] {
   const tokens: string[] = [];
+  let end = 0;
+  let startsSentence = true;
   const normalized = text.normalize("NFC").replace(/[’`]/g, "'")
     .replace(/\bcan(?:'t| not)\b/gi, "cannot").replace(/n't\b/gi, " not");
-  for (const [raw] of normalized.matchAll(TOKEN)) {
+  for (const { 0: raw, index } of normalized.matchAll(TOKEN)) {
     const lower = raw.toLowerCase();
+    if (/[.!?:;\n]/.test(normalized.slice(end, index))) startsSentence = true;
+    end = index + raw.length;
+    const word = /^[\p{L}\p{N}]/u.test(raw);
+    const plain = kind === "title" || (startsSentence && raw.slice(1) === lower.slice(1)) ? lower : raw;
+    if (word) startsSentence = false;
     // "1,200" and "1200" are the same number.
     if (/^\p{N}/u.test(raw)) tokens.push(raw.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""));
-    // The case of a code, a flag letter, a camelCase name or an abbreviation is part of it: `-p` and `-P`, "IT" and "it".
-    else if (/\p{N}|_|^\p{L}$|\p{Ll}\p{Lu}|^\p{Lu}{2,}$/u.test(raw)) tokens.push(raw === "NOT" || raw === "NEVER" ? lower : raw);
-    else if (!FILLER.has(lower)) tokens.push(SAME_WORD.get(lower) ?? lower);
+    else if (raw === "NOT" || raw === "NEVER") tokens.push(lower);
+    // The case of a code, a flag letter, a file name, a camelCase name or an abbreviation is part of it, wherever it
+    // stands: `-p` and `-P`, "Reports.csv" and "reports.csv", "IT" and "it".
+    else if (/[\p{N}_./:]|^\p{L}$|\p{Ll}\p{Lu}|^\p{Lu}{2,}$/u.test(raw)) tokens.push(raw);
+    else if (!FILLER.has(lower)) tokens.push(SAME_WORD.get(lower) ?? plain);
   }
   return tokens;
 }
@@ -49,7 +62,8 @@ function sharedInOrder(words: string[], others: string[]): boolean {
 }
 
 /**
- * True unless both texts say the same words in the same order, apart from filler, case and closing punctuation, and the
+ * True unless both texts say the same words in the same order, apart from filler, a capital at the start of a sentence and
+ * closing punctuation, and the
  * newer title names nothing that the existing memory lacks. A word that only the existing text has also counts: without
  * "proposed", "rarely" or "until noon" the newer text says something else, and no list of such words is complete.
  */
@@ -57,8 +71,8 @@ export function statesDistinctFact(newer: FactText, existing: FactText): boolean
   const text = tokensOf(existing.text);
   const newerText = tokensOf(newer.text);
   if (newerText.length !== text.length || newerText.some((token, index) => token !== text[index])) return true;
-  const title = tokensOf(existing.title ?? "");
-  const newerTitle = tokensOf(newer.title ?? "");
-  const known = new Set([...title, ...text]);
+  const title = tokensOf(existing.title ?? "", "title");
+  const newerTitle = tokensOf(newer.title ?? "", "title");
+  const known = new Set([...title, ...tokensOf(existing.text, "title")]);
   return newerTitle.some((token) => !known.has(token)) || !sharedInOrder(newerTitle, title);
 }

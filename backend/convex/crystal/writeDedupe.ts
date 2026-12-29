@@ -36,8 +36,7 @@ import {
 import { sha256Hex } from "./crypto";
 import { getMemoryEffectiveText } from "./memoryText";
 import { statesDistinctFact } from "./distinctFacts";
-import { inProjectOf } from "./exactDuplicate";
-import { getMemoryProjectId } from "./recallEngine/sourceRole";
+import { inSameProject } from "./exactDuplicate";
 import { MAX_TAGS } from "./writeInput";
 
 const DEFAULT_THRESHOLD = 0.95;
@@ -78,7 +77,7 @@ export type NearDupCandidate = {
   stampKey?: string | null;
   /** The new memory holds a number, date, name or negation this one lacks: merging would lose it. */
   distinctFact?: boolean;
-  /** It belongs to another project, so recall from the new memory's project does not find it. */
+  /** One belongs to a project the other is not in. */
   otherProject?: boolean;
   /** The caller saved the new memory under another store or category: filters for it would no longer find the text. */
   otherKind?: boolean;
@@ -152,7 +151,7 @@ export const getNearDupCandidates = internalQuery({
         createdAt: memory.createdAt,
         effectiveTextHash: await sha256Hex(effectiveText),
         stampKey: agentStampKey(memory.metadata),
-        otherProject: !inProjectOf(memory, getMemoryProjectId(incoming)),
+        otherProject: !inSameProject(memory, incoming),
         // Extraction names kinds by guesswork; a person or an agent chose them.
         otherKind: Boolean(incoming) && !incoming!.extractionRunId &&
           (memory.store !== incoming!.store || memory.category !== incoming!.category),

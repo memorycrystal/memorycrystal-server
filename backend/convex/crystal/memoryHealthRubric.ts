@@ -191,6 +191,8 @@ function fluff(m: MemoryHealthMetrics) {
 }
 
 function distillation(m: MemoryHealthMetrics, startedAt: number) {
+  // A private server never distills messages, so waiting ones are not a backlog.
+  if (process.env.CRYSTAL_AUTOMATIC_CAPTURE === "off") return notMeasured("automatic distillation, which this server does not have");
   const total = num(m.store?.totalMessages);
   const stm = m.stm;
   if (!stm || total == null) return notMeasured("short-term memory backlog");

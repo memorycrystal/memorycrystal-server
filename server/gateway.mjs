@@ -15,7 +15,7 @@ const KEEP_ALIVE_MS = 120_000;
 const DISCARD_BYTES = 100 * 1024 * 1024;
 const DISCARD_MS = 20_000;
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
-const MCP_METHODS = new Set(["GET", "POST", "DELETE"]);
+const MCP_METHODS = new Set(["POST"]);
 /** Answers hold private memories: no cache may keep one, and no browser may read one as a page. */
 const PRIVATE = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
@@ -59,6 +59,8 @@ const sha256 = (value) => createHash("sha256").update(value).digest();
  * platform sees 503 instead of a refused connection while the first start prepares the database.
  */
 export function createGateway({ apiKey, state, publicDomain = null, ports = INTERNAL_PORTS, idleMs = UPSTREAM_IDLE_MS, maxBodyBytes = MAX_BODY_BYTES }) {
+  // A host that gives out a public domain serves it over HTTPS only. A server on your own machine may not.
+  const fixed = publicDomain ? { ...PRIVATE, "strict-transport-security": "max-age=31536000" } : PRIVATE;
   const expected = sha256(apiKey);
   const authorized = (header) => {
     const match = /^Bearer +(\S+)$/i.exec(header ?? "");
@@ -71,7 +73,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
       const text = typeof body === "string" ? body : JSON.stringify(body);
       // An unread request body is not worth receiving: answer and close.
       const close = req.complete || req.method === "GET" || req.method === "HEAD" ? {} : { connection: "close" };
-      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...PRIVATE, ...close, ...headers });
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...fixed, ...close, ...headers });
       res.end(req.method === "HEAD" ? undefined : text);
     };
     // Most clients read the answer only after they sent everything, so closing early looks like a broken connection to them.
@@ -110,7 +112,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     const target = routeFor(path);
     if (!target) return send(404, { error: "Not found" });
     const methods = target === "bridge" ? MCP_METHODS : METHODS;
-    if (!methods.has(req.method)) return send(405, { error: "Method not allowed" }, { allow: [...methods].join(", ") });
+    if (!methods.has(req.method)) return send(405, { error: target === "bridge" ? "Method not allowed. Send MCP requests with POST." : "Method not allowed" }, { allow: [...methods].join(", ") });
     if (!state.ready) return send(503, { error: "Memory Crystal is still starting" }, { "retry-after": "5" });
     if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes[target]) return refuseBody();
 
@@ -133,7 +135,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
         console.error(`[gateway] ${req.method} ${path} answered 500: ${answer.headers["x-memory-crystal-failure"] ?? "no reason given"}`);
         return send(500, { error: "The memory service had an unexpected error. The server log has the details." });
       }
-      res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))), ...PRIVATE });
+      res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))), ...fixed });
       answer.on("error", () => res.destroy());
       answer.pipe(res);
     });

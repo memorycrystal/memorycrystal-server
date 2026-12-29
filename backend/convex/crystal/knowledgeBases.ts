@@ -1963,6 +1963,7 @@ export const listRequestedKnowledgeBasesForRecallInternal = internalQuery({
     knowledgeBaseIds: v.array(v.id("knowledgeBases")),
     agentId: v.optional(v.string()),
     channel: v.optional(v.string()),
+    includeInactive: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result: KnowledgeBaseDoc[] = [];
@@ -1974,13 +1975,13 @@ export const listRequestedKnowledgeBasesForRecallInternal = internalQuery({
       seen.add(id);
 
       const knowledgeBase = await ctx.db.get(knowledgeBaseId);
-      if (!knowledgeBase || knowledgeBase.userId !== args.userId || !knowledgeBase.isActive) {
+      if (!knowledgeBase || knowledgeBase.userId !== args.userId || (!knowledgeBase.isActive && !args.includeInactive)) {
         continue;
       }
 
       const { effectiveAgentId, queryChannel } =
         resolveDirectKnowledgeBaseQueryContext(knowledgeBase, args);
-      if (!isKnowledgeBaseVisibleToAgent(knowledgeBase, effectiveAgentId, queryChannel ?? "")) {
+      if (!isKnowledgeBaseVisibleToAgent(args.includeInactive ? { ...knowledgeBase, isActive: true } : knowledgeBase, effectiveAgentId, queryChannel ?? "")) {
         continue;
       }
 

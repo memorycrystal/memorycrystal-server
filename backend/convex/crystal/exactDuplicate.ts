@@ -1,11 +1,19 @@
 import { agentStampKey } from "./agentStamp";
 import { statesDistinctFact } from "./distinctFacts";
 import { getMemoryProjectId } from "./recallEngine/sourceRole";
+import { MAX_TAGS } from "./writeInput";
 
-/** True when recall from `projectId` can find the memory: it belongs to that project or to none. */
-export function inProjectOf(memory: { metadata?: string }, projectId: string | undefined): boolean {
-  const own = getMemoryProjectId(memory);
-  return !own || own === projectId;
+/**
+ * True when both memories belong to the same project, or both to none. A project's memory is not found from elsewhere,
+ * and a merge into a memory without a project would show that project's tags to every other one.
+ */
+export function inSameProject(memory: { metadata?: string }, other: { metadata?: string } | null): boolean {
+  return getMemoryProjectId(memory) === getMemoryProjectId(other);
+}
+
+/** The tags of two memories together. */
+export function unionTags(tags: string[] | undefined, others: string[] | undefined): string[] {
+  return [...new Set([...(tags ?? []), ...(others ?? [])].map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
 }
 
 /**
@@ -26,9 +34,10 @@ export async function findSameStampExactDuplicate(
     stampKey: string | null;
     /** The new memory's metadata, on the paths that store a project there. */
     metadata?: string;
+    /** The new memory's tags. A row that would hold more than MAX_TAGS with them is passed over: both rows stay. */
+    tags?: string[];
   },
 ) {
-  const projectId = getMemoryProjectId({ metadata: args.metadata });
   const matches = ctx.db
     .query("crystalMemories")
     .withIndex("by_user_content_hash_channel", (q: any) =>
@@ -42,8 +51,8 @@ export async function findSameStampExactDuplicate(
     if (
       !doc.knowledgeBaseId &&
       agentStampKey(doc.metadata) === args.stampKey &&
-      // A memory of another project is not found from this one, so the same text there is not a copy.
-      (args.metadata === undefined || inProjectOf(doc, projectId)) &&
+      (args.metadata === undefined || inSameProject(doc, { metadata: args.metadata })) &&
+      (args.tags === undefined || unionTags(doc.tags, args.tags).length <= Math.max(MAX_TAGS, doc.tags?.length ?? 0)) &&
       !statesDistinctFact({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
     ) return doc;
   }

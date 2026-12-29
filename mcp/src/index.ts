@@ -434,12 +434,12 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_forget.input,
       annotations: MCP_TOOLS.crystal_forget.annotations,
     },
-    async ({ memoryId, permanent, reason, channel, agentId }) => {
+    async ({ memoryId, permanent, reason, channel, agentId, projectId, repoSlug }) => {
       // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
       const result = await callMemoryCrystalApi({
         path: "/api/mcp/forget",
         apiKey,
-        body: { memoryId, permanent, reason, channel, agentId: resolveAgentId(agentId, channel) },
+        body: { memoryId, permanent, reason, channel, agentId: resolveAgentId(agentId, channel), projectId, repoSlug },
       });
       return toTextResult(result);
     }
@@ -498,7 +498,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       return toTextResult({
         briefing: redactSecrets(raw.briefing),
         lastCheckpoint: raw.lastCheckpoint
-          ? { label: raw.lastCheckpoint.label, createdAt: raw.lastCheckpoint.createdAt }
+          ? { label: redactSecrets(String(raw.lastCheckpoint.label ?? "")), createdAt: raw.lastCheckpoint.createdAt }
           : null,
         recentMemories: (raw.recentMemories ?? []).slice(0, 5).map((m: any) => trimMemory(m, 200)),
         recentMessages: (raw.recentMessages ?? []).slice(0, 5).map((m: any) => trimMessage(m, 150)),
@@ -540,13 +540,13 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       description: MCP_TOOLS.crystal_trace.description,
       inputSchema: MCP_TOOLS.crystal_trace.input,
     },
-    async ({ memoryId, channel, agentId }) => {
+    async ({ memoryId, channel, agentId, projectId, repoSlug }) => {
       try {
         // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
         const result = await callMemoryCrystalApi({
           path: "/api/mcp/trace",
           apiKey,
-          body: { memoryId, channel, agentId: resolveAgentId(agentId, channel) },
+          body: { memoryId, channel, agentId: resolveAgentId(agentId, channel), projectId, repoSlug },
         });
         return toTextResult(result);
       } catch (error) {
@@ -851,7 +851,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
 /**
  * Hybrid mode: remove every classic tool but crystal_recall and crystal_remember, so a hidden
  * name is an unknown tool, and add search and execute. execute first verifies the caller's API key
- * with the authenticated health route, then calls the removed handlers with that key after the
+ * with the authenticated health route, unless a gateway in front already did (MCP_CALLER_VERIFIED=1), then calls the removed handlers with that key after the
  * shared runner checks the method and its arguments. Each offered handler's structuredContent is
  * the shape its catalogue declaration names (whyDidWe: WhyDidWeResult, both branches).
  */
@@ -865,7 +865,7 @@ function registerHybridTools(server: McpServer, registered: Map<string, Register
   const hybrid = createHybridTools({
     catalogue: CODE_MODE_CATALOGUE,
     redact: redactSecrets,
-    admit: async (signal) => {
+    admit: process.env.MCP_CALLER_VERIFIED === "1" ? undefined : async (signal) => {
       await callMemoryCrystalApi({ path: MCP_TOOLS.crystal_health.route.path, apiKey, body: {}, signal });
     },
     invoke: async (tool, args) => {
@@ -930,10 +930,17 @@ async function handleMcpRequest(req: Request, res: express.Response) {
   }
   // The SDK reports these as a parse error, although the JSON is fine.
   if (req.method === "POST") {
-    const wrong = (Array.isArray(req.body) ? req.body : [req.body]).find((item) => item?.jsonrpc !== "2.0");
+    const messages = Array.isArray(req.body) ? req.body : [req.body];
+    const wrong = messages.find((item) => item?.jsonrpc !== "2.0");
     if (wrong !== undefined) {
       const id = typeof wrong?.id === "string" || typeof wrong?.id === "number" ? wrong.id : null;
       res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: 'Invalid request: every message needs "jsonrpc": "2.0".' }, id });
+      return;
+    }
+    const shapeless = messages.find((item) => typeof item.method !== "string" && !("result" in item) && !("error" in item));
+    if (shapeless !== undefined) {
+      const id = typeof shapeless.id === "string" || typeof shapeless.id === "number" ? shapeless.id : null;
+      res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: 'Invalid request: "method" is missing.' }, id });
       return;
     }
   }
