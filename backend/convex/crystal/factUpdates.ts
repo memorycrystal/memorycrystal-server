@@ -20,6 +20,9 @@ const NOT_SUBJECT = new Set([
 /** The share of the shorter title's words, or of the older text's words, that the newer memory must also have. */
 const SAME_SUBJECT = 0.6;
 
+/** The share of the older title's words that the sentence with the change must have. */
+const SUBJECT_IN_CHANGE = 0.5;
+
 export type DatedText = { title: string; text: string };
 
 function subjectWords(text: string): Set<string> {
@@ -32,6 +35,15 @@ function subjectWords(text: string): Set<string> {
   return subject;
 }
 
+/** An update is short. A guide that says "now" somewhere is not one, unless its title says so. */
+const MAX_UPDATE_CHARS = 500;
+
+/** The parts of the memory that say that something changed: its title, or single sentences. */
+function changeStatements({ title, text }: DatedText): Set<string> {
+  const sentences = text.length > MAX_UPDATE_CHARS ? [] : text.split(/(?<=[.!?;])\s+|\n+/);
+  return subjectWords([title, ...sentences].filter((part) => CHANGE.test(part)).join("\n"));
+}
+
 function share(of: Set<string>, within: Set<string>): number {
   if (of.size === 0) return 0;
   let found = 0;
@@ -41,9 +53,12 @@ function share(of: Set<string>, within: Set<string>): number {
 
 /** True when `newer` reads as an update of `older`. The caller has checked that it is the newer one. */
 export function readsAsUpdateOf(newer: DatedText, older: DatedText): boolean {
-  if (!CHANGE.test(`${newer.title}\n${newer.text}`)) return false;
+  const changed = changeStatements(newer);
+  if (changed.size === 0) return false;
   const newerTitle = subjectWords(newer.title);
   const olderTitle = subjectWords(older.title);
+  // The change must be about the older memory's subject, not a "now" or "new" elsewhere in a longer note.
+  if (olderTitle.size > 0 && share(olderTitle, changed) < SUBJECT_IN_CHANGE) return false;
   const titles = newerTitle.size <= olderTitle.size ? share(newerTitle, olderTitle) : share(olderTitle, newerTitle);
   if (titles >= SAME_SUBJECT) return true;
   const newerWords = subjectWords(`${newer.title} ${newer.text}`);
