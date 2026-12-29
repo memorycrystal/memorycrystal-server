@@ -14,6 +14,8 @@ import { applyProjectFilter, applyRequestedKnowledgeBaseFilter, dropRecentMemory
 import { resolveKnowledgeBaseSourceRole, sourceRoleCounts } from "./sourceRole";
 import type { RecallRuntime } from "./types";
 import { logError } from "../crypto";
+import { localRecallTuning } from "../localEmbeddings";
+import { scoringText } from "./queryAnalysis";
 
 function assetKnowledgeBaseIds(state: RecallRuntime, activeKBs: any[]): string[] | undefined {
   const visible = activeKBs.map((kb) => String(kb._id));
@@ -249,7 +251,39 @@ async function searchActiveKnowledgeBases(state: RecallRuntime, activeKBs: any[]
   }
 }
 
+/** How many superseded versions back a recall looks. */
+const EARLIER_VERSION_HOPS = 3;
+
+/**
+ * Gives each memory that superseded another one the texts of its earlier versions. The current text rarely says that it
+ * replaces a still older memory ("The rent is 5100"), while the version in between did ("From February the rent is 4650").
+ */
+async function addEarlierVersions(state: RecallRuntime): Promise<void> {
+  if (localRecallTuning()?.updateGapLimit === undefined) return;
+  const open = new Map<string, any[]>();
+  const follow = (memory: any, id: unknown) => {
+    if (typeof id === "string" && id) open.set(id, [...(open.get(id) ?? []), memory]);
+  };
+  for (const memory of state.memories) follow(memory, memory.supersedesMemoryId);
+  for (let hop = 0; hop < EARLIER_VERSION_HOPS && open.size > 0; hop += 1) {
+    const memoriesById = new Map(open);
+    open.clear();
+    for (const doc of await state.ports.hydrate({ memoryIds: [...memoriesById.keys()] })) {
+      for (const memory of memoriesById.get(String(doc._id)) ?? []) {
+        memory.earlierVersions = [
+          ...(memory.earlierVersions ?? []),
+          { title: String(doc.title ?? ""), text: scoringText(doc).fullText, createdAt: Number(doc.createdAt) },
+        ];
+        follow(memory, doc.supersedesMemoryId);
+      }
+    }
+  }
+}
+
 async function composeMemories(state: RecallRuntime): Promise<void> {
+  await addEarlierVersions(state).catch(async (err: unknown) => {
+    console.error("[recall] earlier versions failed:", await logError(err, state.ports.userId));
+  });
   state.diagnostics.candidateCounts.preFinalComposition = state.memories.length;
   state.diagnostics.trim.beforeFinalComposition = state.memories.length;
   const rerank = rerankApplies(state);

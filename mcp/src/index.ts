@@ -922,6 +922,15 @@ async function handleMcpRequest(req: Request, res: express.Response) {
     res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The batch is empty." }, id: null });
     return;
   }
+  // The SDK reports these as a parse error, although the JSON is fine.
+  if (req.method === "POST") {
+    const wrong = (Array.isArray(req.body) ? req.body : [req.body]).find((item) => item?.jsonrpc !== "2.0");
+    if (wrong !== undefined) {
+      const id = typeof wrong?.id === "string" || typeof wrong?.id === "number" ? wrong.id : null;
+      res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: 'Invalid request: every message needs "jsonrpc": "2.0".' }, id });
+      return;
+    }
+  }
   const body = normalizeMissingArguments(req.body);
   const malformed = malformedCall(body);
   if (malformed) {

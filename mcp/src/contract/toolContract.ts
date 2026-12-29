@@ -12,9 +12,20 @@ export const RECALL_ASSET_CONTENT_MAX = 300;
 
 const SECRET_KEY_NAME = String.raw`(?!(?:[A-Za-z0-9_-]{0,64}token[A-Za-z0-9_-]{0,64}count[A-Za-z0-9_-]{0,64})\b)(?:[A-Za-z0-9_-]{0,64}(?:api[_-]?key|apiKey|token|access[_-]?token|accessToken|refresh[_-]?token|refreshToken|id[_-]?token|idToken|auth[_-]?token|authToken|secret|client[_-]?secret|clientSecret|password|passwd|private[_-]?key|privateKey)[A-Za-z0-9_-]{0,64})`;
 
+// A credential written as a sentence: "the wifi password is ...", "the login for the router is now ...". The value must look
+// like a secret: 6 or more characters without a space, with a digit or a symbol, and not a number with a unit, a date, a
+// path, an address or a host name.
+const SECRET_IN_PROSE = String.raw`\b((?:pass(?:word|code|phrase|wd)?|pwd|login|api key|access key|secret key|token|secret|mot de passe)(?:\s(?:for|of|to|on|at|in|du|de|pour)(?:\s[^\s:=]{1,30}){1,4}?)?(?:\s(?:is|was|est)(?:\s(?:now|currently|still))?|(?:\s(?:is|was|has been))?\s(?:changed|set|reset|updated)\sto|\s?[:=])\s["'\x60]?)`
+  + String.raw`(?![^\s[]{0,64}\[REDACTED|\d+-?[a-z]+\b|\d{4}-\d\d|[~.]{0,2}/|[a-z]{2,10}://|[^\s@]{1,64}@[^\s@]{1,64}\.[a-z]|(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,10}\b(?!\S*[!$%^&*]))`
+  + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,;:!?)]`;
+
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/-{5}BEGIN [A-Z ]{0,40}PRIVATE KEY-{5}[\s\S]*?(?:-{5}END [A-Z ]{0,40}PRIVATE KEY-{5}|$)/g, "[REDACTED_PRIVATE_KEY]"],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [/\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}/g, "[REDACTED_STRIPE_KEY]"],
+  [/\bxox[a-z]-[A-Za-z0-9-]{10,}/g, "[REDACTED_SLACK_TOKEN]"],
+  [/\bAIza[A-Za-z0-9_-]{30,}/g, "[REDACTED_GOOGLE_KEY]"],
+  [/(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/]{0,100}:)[^\s@/]{1,200}(?=@)/gi, "$1[REDACTED]"],
   [/Bearer\s+[A-Za-z0-9+/_=.-]{8,}/gi, "Bearer [REDACTED]"],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{10,}\b/g, "sk-[REDACTED]"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "github_pat_[REDACTED]"],
@@ -23,6 +34,7 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [new RegExp(`([?&]${SECRET_KEY_NAME}=)[^&\\s]+`, "gi"), "$1[REDACTED]"],
   [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^"',\\s}\\n]+)`, "gi"), "$1[REDACTED]"],
   [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(SECRET_IN_PROSE, "gi"), "$1[REDACTED]"],
 ];
 
 const memoryStores = ["sensory", "episodic", "semantic", "procedural", "prospective"] as const;
@@ -314,7 +326,7 @@ export const crystal_recent: ToolContract = {
 export const crystal_search_messages: ToolContract = {
   name: "crystal_search_messages",
   title: "Search messages",
-  description: "Lexical search over retained short-term messages. It does not embed the query. Scope with channel and sessionKey, bound a window with sinceMs, fromMs, toMs, startDate, or endDate, and page with offset (response.pagination.hasMore/nextOffset). Never assume the first page is complete; walk all pages before asserting a date range is empty. It is not graph-ranked broad recall.",
+  description: "Lexical search over retained short-term messages. It does not embed the query. Messages of a private channel are found only when channel names it. Scope with channel and sessionKey, bound a window with sinceMs, fromMs, toMs, startDate, or endDate, and page with offset (response.pagination.hasMore/nextOffset). Never assume the first page is complete; walk all pages before asserting a date range is empty. It is not graph-ranked broad recall.",
   route: { method: "POST", path: "/api/mcp/search-messages" },
   trimmer: "trimMessage",
   annotations: READS,
@@ -836,6 +848,7 @@ export const CODE_MODE_RESULT_SCHEMAS = {
       relatedExisting: z.array(z.object({ memoryId: z.string(), title: z.string(), createdAt: z.number() })).optional(),
       deduped: z.literal(true).optional(),
       freshnessWarning: z.unknown().optional(),
+      warnings: z.array(z.string()).optional(),
     }),
     z.object({ ok: z.literal(true), skipped: z.literal(true), reason: z.string() }),
   ]),
@@ -869,5 +882,6 @@ export const CODE_MODE_RESULT_SCHEMAS = {
       vectorScore: optionalNumber,
       textMatchScore: optionalNumber,
     })),
+    warnings: z.array(z.string()).optional(),
   }),
 } satisfies Record<string, z.ZodType>;

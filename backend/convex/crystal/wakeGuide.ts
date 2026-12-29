@@ -18,7 +18,7 @@ const executeMethod = (tool: string) =>
   `crystal.${tool.slice("crystal_".length).replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())}`;
 
 export function wakeGuideLines(env: Record<string, string | undefined> = process.env): string[] {
-  const hybrid = env.CRYSTAL_TOOL_MODE === "hybrid";
+  const hybrid = env.CRYSTAL_TOOL_MODE?.trim().toLowerCase() === "hybrid";
   const captured = env.CRYSTAL_AUTOMATIC_CAPTURE !== "off";
   return [
     "You have access to persistent memory tools. Use them proactively:",

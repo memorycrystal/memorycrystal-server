@@ -51,6 +51,9 @@ export type RecallRankingCandidate = {
   // can surface age/source/supersession. Optional; ranking ignores them.
   source?: string;
   supersededByMemoryId?: string;
+  supersedesMemoryId?: string;
+  /** The earlier versions that this memory superseded. What they replaced, this memory replaces too. */
+  earlierVersions?: Array<{ title: string; text: string; createdAt: number }>;
 };
 
 export type RecallRankingWeights = {
@@ -1346,7 +1349,18 @@ const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title,
 /** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
 function versionsOfOneFact(a: RecallRankingCandidate, b: RecallRankingCandidate, now: number): boolean {
   const [older, newer] = (a.createdAt ?? now) <= (b.createdAt ?? now) ? [a, b] : [b, a];
-  return newVersionByTitle(textOf(newer), textOf(older)) || replacesInRecall(textOf(newer), textOf(older));
+  return anyVersion(newer, older, (version) =>
+    newVersionByTitle(version, textOf(older)) || replacesInRecall(version, textOf(older)));
+}
+
+/** Tests the memory, and each earlier version of it that is newer than `older`. */
+function anyVersion(
+  newer: RecallRankingCandidate,
+  older: RecallRankingCandidate,
+  replaces: (version: { title: string; text: string }) => boolean,
+): boolean {
+  return replaces(textOf(newer)) ||
+    (newer.earlierVersions ?? []).some((version) => version.createdAt > (older.createdAt ?? Infinity) && replaces(version));
 }
 
 /**
@@ -1362,7 +1376,7 @@ function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], 
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
       if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "")) continue;
-      if (!replacesInRecall(textOf(newer), textOf(older))) continue;
+      if (!anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
       if (newer.rankScore > older.rankScore || older.rankScore - newer.rankScore > gapLimit) continue;
       newer.rankScore = older.rankScore + 0.001;

@@ -18,6 +18,13 @@ const NOT_SUBJECT = new Set([
   "canceled", "discontinued", "stopped", "ended", "dropped", "more",
 ]);
 
+/** A proposal, a rejected idea or an open question changes nothing yet: the older memory still holds. */
+const PROPOSAL = /\b(?:propos(?:al|als|ed|es|ing)|suggest(?:ion|ed|s|ing)|idea|draft|considering|undecided|rejected|declined|turned down|voted (?:down|against)|(?:not|nothing|never)(?: \w+){0,2} (?:decided|approved|agreed|confirmed|final)|(?:thinking|thought) (?:of|about)|(?:look|looked|looking) (?:at|into|for)|plan(?:s|ning)? to)\b/i;
+
+/** These words leave open only the change that they stand next to. */
+const MAYBE = /\b(?:maybe|perhaps|possibly|might|may|could|would|should|if)\b/i;
+const MAYBE_CHANGE = /\b(?:chang(?:e|ing)|mov(?:e|ing)|switch(?:ing)?|replac(?:e|ing)|renam(?:e|ing))\b/i;
+
 /** The share of the shorter title's words, or of the older text's words, that the newer memory must also have. */
 const SAME_SUBJECT = 0.6;
 
@@ -43,6 +50,54 @@ const MAX_UPDATE_CHARS = 500;
 function changeStatements({ title, text }: DatedText): Set<string> {
   const sentences = text.length > MAX_UPDATE_CHARS ? [] : text.split(/(?<=[.!?;])\s+|\n+/);
   return subjectWords([title, ...sentences].filter((part) => CHANGE.test(part)).join("\n"));
+}
+
+/** True when the memory only considers, proposes or rejects a change. */
+function isOnlyProposal({ title, text }: DatedText): boolean {
+  if (text.length > MAX_UPDATE_CHARS) return false;
+  return PROPOSAL.test(`${title}\n${text}`) ||
+    [title, ...text.split(/(?<=[.!?;])\s+|\n+/)].some((part) => MAYBE.test(part) && (CHANGE.test(part) || MAYBE_CHANGE.test(part)));
+}
+
+/** "Room A" and "Room B", "Kiosk 1" and "Kiosk 2", "Q3" and "Q4": a letter or small number that tells two things apart. */
+const LABEL = /(?<=[\p{L}\p{N}.)]\s#?)(?:\p{Lu}|\d{1,2}\p{L}?)(?![\p{L}\p{N}'’%:.,]\S|[\p{L}\p{N}'’%])|(?<=\b(?:room|floor|unit|building|door|gate|phase|team|group|site|wing|zone|block|dock|bay|line)\s)[b-z](?![\p{L}\p{N}'’])|\bQ[1-4]\b/gu;
+
+/** After these words a number is the value: "Team size 12". So is a number before a unit: "Rent 40 euros". */
+const VALUE_BEFORE_LABEL = /\b(?:size|count|rate|price|cost|costs|fee|rent|limit|budget|age|total|score|max|min|minimum|maximum|version|to|at|is|are|of|for|from|by|until|on|in|now|than|and|or|january|february|march|april|may|june|july|august|september|october|november|december)\s*$/i;
+
+function labelsOf(title: string): Set<string> {
+  // "Standup moved to room B": the label is the new value.
+  const subject = title.split(/\b(?:now|moved|moves|switched|changed|relocated|renamed)\b/i)[0];
+  return new Set([...subject.matchAll(LABEL)]
+    .filter((match) => !(/^\d/.test(match[0]) && VALUE_BEFORE_LABEL.test(subject.slice(0, match.index))))
+    .map(([label]) => label.toLowerCase()));
+}
+
+/** True when both titles carry a label, and not the same one. */
+function nameSiblings(a: DatedText, b: DatedText): boolean {
+  const left = labelsOf(a.title);
+  const right = labelsOf(b.title);
+  return left.size > 0 && right.size > 0 && ([...left].some((label) => !right.has(label)) || [...right].some((label) => !left.has(label)));
+}
+
+/** Words that take a value away, or put another one in its place. */
+const LEAVES_VALUE = /\b(?:from|no|not|never|longer|without|left|leaves|quit|until|was|were|used to|previous(?:ly)?|former(?:ly)?|old|chang(?:ed|es)|replac\w*|switch\w*|moved|instead|rather than|cancell?ed|stopped|ended|dropped|discontinued)\b|n['’]t\b|->|→/i;
+
+const digitsOf = (words: Iterable<string>) => [...words].filter((word) => /\d/.test(word));
+
+/**
+ * True when the newer text still names the older value and takes nothing away: "Selstad raised prices; we keep buying nets
+ * there" after "Nets come from Selstad". The value is a name or a number if the older text has one, else all its words.
+ */
+function keepsOldValue(newer: DatedText, older: DatedText): boolean {
+  if (LEAVES_VALUE.test(`${newer.title}\n${newer.text}`)) return false;
+  const titles = subjectWords(`${newer.title} ${older.title}`);
+  const all = [...subjectWords(older.text)].filter((word) => !titles.has(word));
+  const names = subjectWords([...older.text.matchAll(/(?<=[\p{L}\p{N},]\s)\p{Lu}[\p{L}\p{N}]+|[\p{L}\p{N}]*\d[\p{L}\p{N}]*/gu)].join(" "));
+  const value = all.some((word) => names.has(word)) ? all.filter((word) => names.has(word)) : all;
+  const said = subjectWords(newer.text);
+  if (value.length === 0 || value.some((word) => !said.has(word))) return false;
+  return digitsOf(value).length === 0 || digitsOf(said).every((word) => value.includes(word));
 }
 
 function share(of: Set<string>, within: Set<string>): number {
@@ -82,10 +137,10 @@ function namesOldValueOf(newer: DatedText, older: DatedText): boolean {
 
 /** True when `newer` reads as an update of `older`. The caller has checked that it is the newer one. */
 export function readsAsUpdateOf(newer: DatedText, older: DatedText): boolean {
-  if (sameWordsReordered(newer.text, older.text)) return false;
+  if (sameWordsReordered(newer.text, older.text) || isOnlyProposal(newer) || nameSiblings(newer, older)) return false;
   if (namesOldValueOf(newer, older)) return true;
   const changed = changeStatements(newer);
-  if (changed.size === 0) return false;
+  if (changed.size === 0 || keepsOldValue(newer, older)) return false;
   const newerTitle = subjectWords(newer.title);
   const olderTitle = subjectWords(older.title);
   // The change must be about the older memory's subject, not a "now" or "new" elsewhere in a longer note.
@@ -109,9 +164,35 @@ function nameDifferentSubjects(a: DatedText, b: DatedText): boolean {
   return namesItsOwn(a, b) && namesItsOwn(b, a);
 }
 
+/** Where a sentence gives its value: "The rent is 4200", "Rent: 4200". */
+const VALUE_VERB = /^(?:is|are|was|were|costs?|equals)$/;
+
+/** "From February the rent is ...", "As of May 2026, the rent is ...": when the value starts. */
+const STARTS_WITH_DATE = /^\s*(?:from|since|as of|starting|beginning|effective|now|currently|today)\b/i;
+const DATE_WORDS = 5;
+
+/**
+ * True when both texts are one sentence with another number: "The rent for the depot is 4200 euros" and "... is 5100 euros".
+ * A number in front of the verb is part of the subject ("Berth 4 is ..."), and so is a date in the title.
+ */
+function restatesWithOtherNumber(newer: DatedText, older: DatedText): boolean {
+  if (nameSiblings(newer, older) || nameDifferentSubjects(newer, older) || isOnlyProposal(newer)) return false;
+  const titles = [newer, older].map(({ title }) => [...subjectWords(title)].filter((word) => VALUE_WORD.test(word)));
+  if (titles[0].length > 0 && titles[1].length > 0 && titles[0].join(" ") !== titles[1].join(" ")) return false;
+  const parts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]/gu) ?? [];
+  const said = parts(newer.text);
+  const right = parts(older.text);
+  const extra = said.length - right.length;
+  const left = extra > 0 && extra <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text) ? said.slice(extra) : said;
+  const verb = right.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
+  if (verb < 1 || left.length !== right.length || subjectWords(right.slice(0, verb).join(" ")).size === 0) return false;
+  const changed = right.flatMap((part, index) => part === left[index] ? [] : [index]);
+  return changed.length > 0 && changed.every((index) => index > verb && /\d/.test(left[index]) && /\d/.test(right[index]));
+}
+
 /** True when `newer` can stand in for `older` in an answer: an update of it that is about the same subject. */
 export function replacesInRecall(newer: DatedText, older: DatedText): boolean {
-  return readsAsUpdateOf(newer, older) && (namesOldValueOf(newer, older) || !nameDifferentSubjects(newer, older));
+  return restatesWithOtherNumber(newer, older) || readsAsUpdateOf(newer, older) && (namesOldValueOf(newer, older) || !nameDifferentSubjects(newer, older));
 }
 
 const wordsOf = (text: string): string[] => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -146,5 +227,6 @@ function onlyAddsWords(newer: string, older: string): boolean {
 export function newVersionByTitle(newer: DatedText, older: DatedText): boolean {
   const subject = [...subjectWords(newer.title)].join(" ");
   return subject !== "" && subject === [...subjectWords(older.title)].join(" ") &&
+    !isOnlyProposal(newer) && !nameSiblings(newer, older) && !keepsOldValue(newer, older) &&
     !sameWordsReordered(newer.text, older.text) && !onlyAddsWords(newer.text, older.text);
 }

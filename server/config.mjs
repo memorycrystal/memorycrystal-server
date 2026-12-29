@@ -26,7 +26,7 @@ export function readConfig(env = process.env) {
     home: join(dataDir, "memorycrystal"),
     cacheDir: join(dataDir, "convex-backend"),
     publicDomain: /^[A-Za-z0-9.-]{1,253}$/.test(publicDomain) ? publicDomain : null,
-    toolMode: env.CRYSTAL_TOOL_MODE || null,
+    toolMode: env.CRYSTAL_TOOL_MODE?.trim().toLowerCase() || null,
     // Set by the Dockerfile. Leftover run records are only cleared when a dead container proves their processes are gone.
     container: env.MEMORY_CRYSTAL_CONTAINER === "1",
   };

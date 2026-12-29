@@ -166,6 +166,7 @@ export function composeFinalRecallMemories(
     const {
       scoreValue, memoryId, rankingSignals, topicText, rankScore, adjustment, relevance,
       sameProject: _sameProject, scopeAdjustmentOverride: _scopeAdjustmentOverride,
+      supersedesMemoryId: _supersedesMemoryId, earlierVersions: _earlierVersions,
       projectMatch: _projectMatch, crossProjectDrops: _crossProjectDrops,
       ...rest
     } = candidate as any;

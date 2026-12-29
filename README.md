@@ -68,7 +68,7 @@ Other apps: add a remote server of type "streamable HTTP" with that address and 
 
 **Fewer tool definitions.** By default your app sees all 24 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Some work needs the default mode: changing, replacing and forgetting memories, and importing into, emptying, deleting or sharing a knowledge base.
 
-Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYSTAL_API_URL` to `https://YOUR-DOMAIN` and use the same key.
+Memory Crystal's own plugins and hooks can use this server too, with the address `https://YOUR-DOMAIN` and the same key. The hooks of Claude Code, Codex, Cursor and Factory Droid read `convexUrl` and `apiKey` from `~/.memory-crystal/config.json`, or the variables `MEMORY_CRYSTAL_API_URL` and `MEMORY_CRYSTAL_API_KEY`. The OpenClaw plugin has the option `convexUrl`, and the Hermes plugin reads `MEMORY_CRYSTAL_API_URL`.
 
 ## Good to know
 
@@ -76,7 +76,7 @@ Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYS
 - **Speed.** On one core, an idle server answers a new recall in 0.4 to 1 second and a repeated one in 0.2 to 0.5 seconds, network included. Recalls sent at the same moment share the processor: four at once take 1.5 to 3 seconds each on Render's 1 CPU plan. Choose two or more cores if many agents work at once.
 - **After a crash or a forced stop,** stored memories are safe. One that the model had not read yet appears in recall within about a minute of the restart.
 - **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (long runs of invisible characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
-- **Repeats are merged.** Saving the same title and text again returns the existing memory. So does text that differs only in filler words, capitals or punctuation: a moment after the save, the copy is archived under the older memory. Shorter or reworded versions, different facts, numbers, dates and names are kept apart.
+- **Repeats are merged.** Saving the same title and text again returns the existing memory. So does text that differs only in filler words, capitals or closing punctuation: some time after the save, usually seconds, the copy is archived under the older memory. Shorter or reworded versions, different facts, numbers, dates and names are kept apart.
 
 ## Keep it safe
 

@@ -73,6 +73,7 @@ import {
 } from "./writeInput";
 import { buildMemoryHashInput, normalizeMemoryContentForHash } from "./contentHash";
 import { checkAndMergeNearDuplicate } from "./writeDedupe";
+import { localRecallTuning } from "./localEmbeddings";
 import {
   getMemoryEffectiveText,
   isCompactRecallEnabled,
@@ -1929,6 +1930,36 @@ export const getGuardrailMemories = internalQuery({
   },
 });
 
+/**
+ * Open goals and decisions for the wake briefing, newest first. The briefing takes them from the recently used memories,
+ * and an account with many newer memories would otherwise start a session without its goals.
+ */
+export const getWakeGoalsAndDecisions = internalQuery({
+  args: { userId: v.string(), channel: v.optional(v.string()), agentId: v.optional(v.string()) },
+  handler: async (ctx, { userId, channel, agentId }) => {
+    const byCategory = (category: "goal" | "decision") =>
+      ctx.db
+        .query("crystalMemories")
+        .withIndex("by_user_category_strength", (q) => q.eq("userId", userId).eq("category", category).eq("archived", false))
+        .order("desc")
+        .take(50);
+    const [prospective, goals, decisions] = await Promise.all([
+      ctx.db
+        .query("crystalMemories")
+        .withIndex("by_store_archived_created", (q) => q.eq("userId", userId).eq("store", "prospective").eq("archived", false))
+        .order("desc")
+        .take(50),
+      byCategory("goal"),
+      byCategory("decision"),
+    ]);
+    const visible = (rows: Array<{ channel?: string; knowledgeBaseId?: string } & Record<string, any>>) =>
+      filterVisibleMemories(rows.filter((memory) => !memory.knowledgeBaseId), new Map(), normalizeChannel(channel), agentId)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map(({ _id, title, store, category }) => ({ _id, title, store, category }));
+    return { goals: visible([...prospective, ...goals]), decisions: visible(decisions) };
+  },
+});
+
 export const listRecentCheckpoints = internalQuery({
   args: {
     userId: v.string(),
@@ -2059,6 +2090,7 @@ export const semanticSearch = internalAction({
       // ILL-104 — provenance surfaced to the recall payload (mcpRecall -> model).
       source?: string;
       supersededByMemoryId?: string;
+      supersedesMemoryId?: string;
       topicText: string;
       dedupeText: string;
       score: number;
@@ -2181,6 +2213,7 @@ export const semanticSearch = internalAction({
           createdAt: doc.createdAt,
           source: (doc as { source?: string }).source,
           supersededByMemoryId: (doc as { supersededByMemoryId?: string }).supersededByMemoryId,
+          supersedesMemoryId: (doc as { supersedesMemoryId?: string }).supersedesMemoryId,
           salienceScore: doc.salienceScore,
           channel: doc.channel,
           sameProject: decision.sameProject,
@@ -2236,6 +2269,7 @@ export const semanticSearch = internalAction({
       // ILL-104 — surface provenance on the semantic (vector) production path.
       source: doc.source,
       supersededByMemoryId: doc.supersededByMemoryId,
+      supersedesMemoryId: doc.supersedesMemoryId,
       score: doc.vectorScore,
       vectorScore: doc.vectorScore,
       textMatchScore: doc.textMatchScore,
@@ -4060,12 +4094,18 @@ const wakeHandler = mcpHttpAction(async (ctx, request) => {
   }
   const wakeIncludeEmbeddings = shouldIncludeEmbeddings(wakeBody);
 
-  const goals = recentMemories
-    .filter((m: any) => m.store === "prospective" || m.category === "goal")
-    .slice(0, 5);
-  const decisions = recentMemories
-    .filter((m: any) => m.category === "decision")
-    .slice(0, 5);
+  const recentGoals = recentMemories.filter((m: any) => m.store === "prospective" || m.category === "goal");
+  const recentDecisions = recentMemories.filter((m: any) => m.category === "decision");
+  // Fail open, like the core set below: the briefing still works with the recently used ones.
+  const older = recentGoals.length >= 5 && recentDecisions.length >= 5
+    ? null
+    : await ctx
+        .runQuery(internal.crystal.mcp.getWakeGoalsAndDecisions, { userId: auth.userId, channel, agentId })
+        .catch(() => null);
+  const firstFive = (recent: any[], others: any[] = []) =>
+    [...new Map([...recent, ...others].map((m) => [String(m._id), m])).values()].slice(0, 5);
+  const goals = firstFive(recentGoals, older?.goals);
+  const decisions = firstFive(recentDecisions, older?.decisions);
   // Guardrails are channel-agnostic: fetch lessons/rules across all channels so agents
   // see their hard-won lessons regardless of which channel the mistake was saved in.
   const guardrails = (await ctx.runQuery(
@@ -5508,6 +5548,12 @@ export const embedMemory = internalAction({
       });
       if (!patchResult.patched) {
         return { embedded: false, reason: patchResult.reason };
+      }
+      // Two saves of the same fact at the same moment do not see each other above, because neither vector is stored yet.
+      // A private server looks once more now that this one is.
+      if (!memory.knowledgeBaseId && localRecallTuning()) {
+        const nearDup = await checkAndMergeNearDuplicate(ctx, memory, vector, expectedEffectiveTextHash);
+        if (nearDup.merged) return { embedded: false, nearDupMergedInto: nearDup.canonicalId };
       }
     }
     return { embedded: true, reusedEmbedding: Boolean(storedVector) };

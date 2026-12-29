@@ -3,8 +3,8 @@
   "name": "memorycrystal-local-backend",
   "version": "0.10.2-server",
   "installerCompatibility": ">=0.8.0-local-first",
-  "createdAt": "2026-12-29T09:25:03.000Z",
-  "sourceDateEpoch": 1798536303,
+  "createdAt": "2026-12-29T10:27:37.000Z",
+  "sourceDateEpoch": 1798540057,
   "requiredPorts": [
     3210,
     3211,
@@ -227,7 +227,7 @@
     },
     {
       "path": "convex/crystal/buildInfo.generated.ts",
-      "sha256": "1e24663aee5e31150157dfd17aba92e4b1c81d975703b8404a392ddeabd5a305"
+      "sha256": "5665759adf4f75df88a15a1b58f0db67349cc7ddd5c282fecb08fb15f0fc698c"
     },
     {
       "path": "convex/crystal/buildInfo.ts",
@@ -319,7 +319,7 @@
     },
     {
       "path": "convex/crystal/distinctFacts.ts",
-      "sha256": "114a73317cf4b3be31fe3406ba275108d747a9f882f3b2a77a965a3122e5a137"
+      "sha256": "ade3bc85868238a3060a8c36d7d0709c76a8eb7a2bf67e7c1731aaa762ddf276"
     },
     {
       "path": "convex/crystal/emailCrons.ts",
@@ -367,7 +367,7 @@
     },
     {
       "path": "convex/crystal/factUpdates.ts",
-      "sha256": "e806144be95e55ab3cf9f4283c7022089efc0eba09798c25075fe38ddbcf6fa2"
+      "sha256": "a5e8b74eb5bb9eca781f8ba0e97b81cea356b552805bb28f9dbbab89b5b9df7d"
     },
     {
       "path": "convex/crystal/forgetting.ts",
@@ -423,7 +423,7 @@
     },
     {
       "path": "convex/crystal/knowledgeBases.ts",
-      "sha256": "18d66ae876c9a9d0ed7a96a27cfb41c66743e1d7d9c7816e7cebda5913205409"
+      "sha256": "a7fcd68703ba49b1b3b0d1d5617c9391576dec4c007adea8081e34e90a5f2bd6"
     },
     {
       "path": "convex/crystal/knowledgeHttp.ts",
@@ -459,7 +459,7 @@
     },
     {
       "path": "convex/crystal/mcp.ts",
-      "sha256": "1e0734bb8dfd0f1b75aa2a696d8916df1db82c727afa51c241ff77d204ce036b"
+      "sha256": "6cd6bcb14c14e17c6e80e251c97ca8fbc3428856dfd4ccff36e4c3feeeb15ab7"
     },
     {
       "path": "convex/crystal/memories.ts",
@@ -467,7 +467,7 @@
     },
     {
       "path": "convex/crystal/memoriesExport.ts",
-      "sha256": "b9e3e1ebebd32aa15f2bdb3f498152f5afc69e73d906411bb666d414b14747d5"
+      "sha256": "0508867b1b7c8fd951e7c44f91fddab1dade9ee20739a605e4990cee238997b6"
     },
     {
       "path": "convex/crystal/memoryEmbeddingRefs.ts",
@@ -655,11 +655,11 @@
     },
     {
       "path": "convex/crystal/recallEngine/lanesKnowledge.ts",
-      "sha256": "e5554c6e73fba23f15e6a8666fd1b4c98eb3f600c67f0c2027bca60021ac7e31"
+      "sha256": "3dfc4fb2af11bb0238416266b071aedb013163fac840567db4eb680a0e405a1e"
     },
     {
       "path": "convex/crystal/recallEngine/lanesLexical.ts",
-      "sha256": "226b65173adda4babfd8f45bcca917124dd7396f718de028bb3594c2e1da0e8d"
+      "sha256": "26cc3e52411bf061a7b9233d0f5b07116c8683112ee08297d173a647b6aef55b"
     },
     {
       "path": "convex/crystal/recallEngine/lanesMessages.ts",
@@ -679,7 +679,7 @@
     },
     {
       "path": "convex/crystal/recallEngine/lexicalShape.ts",
-      "sha256": "a0ba58f8253c298274aa9bdbb087c0e07c2209c2f38269325ccaf94f8badc544"
+      "sha256": "4cc71a594612d1132862b9896d42a933b6df9e78756b4a6c828214bc56dde37d"
     },
     {
       "path": "convex/crystal/recallEngine/limits.ts",
@@ -711,7 +711,7 @@
     },
     {
       "path": "convex/crystal/recallEngine/ranking.ts",
-      "sha256": "c4e1da036537efafca559283481662aa5f784e00fc8c88064c377663d20c1c30"
+      "sha256": "20b0d17ee6c6990842619426977bc384d2f57188c49ccbbe5e2c5262eef8f8fe"
     },
     {
       "path": "convex/crystal/recallEngine/rerank.ts",
@@ -759,7 +759,7 @@
     },
     {
       "path": "convex/crystal/recallRanking.ts",
-      "sha256": "3138806e9b883fdc620b3b8c7a36bb9fc1742d0ef2631d484588ad60fe1044c3"
+      "sha256": "ebb690e07b78dde8cb320113290cf2c4a0f8dc8a171b15e37f8f6de08d5c14a1"
     },
     {
       "path": "convex/crystal/recallScopeBackfill.ts",
@@ -771,11 +771,11 @@
     },
     {
       "path": "convex/crystal/redactSecrets.ts",
-      "sha256": "c845c9cfdc1732b171a6b7f9248afa22f350ac56cf13ded1f19dae7e188c2f34"
+      "sha256": "7fe8483bd767cbed92bb8fb225bf0f0329f16d4074835aa2024dc836b27966e4"
     },
     {
       "path": "convex/crystal/redactedWriteGuard.ts",
-      "sha256": "b19f3ad6aa87b5966668e2725b9f7f14d86f361b66c3db8cd5f34b98407165fa"
+      "sha256": "c3835653a97f41c16ad1560c71d0d0f0ce6e5e4da4c9b9383e897aa9f10ee146"
     },
     {
       "path": "convex/crystal/reembed.ts",
@@ -879,7 +879,7 @@
     },
     {
       "path": "convex/crystal/wakeGuide.ts",
-      "sha256": "9cfb85d28471a810bf6843e3564edbf552ecfce29fc4f86a55a6e5c1bebf9932"
+      "sha256": "adfe93b7040a09f0529a179b9917b811b0052702347256e76a11f7616a9ba5d4"
     },
     {
       "path": "convex/crystal/writeConflicts.ts",
@@ -1019,7 +1019,7 @@
     },
     {
       "path": "shared/codemode-runner/README.md",
-      "sha256": "af2c17f0565ad65199cddff177b790c2c83c7da6643efe89017ec458d5e6db85"
+      "sha256": "9781df678abf5eb93a1f2fa9725f2559951733b31ab13425e3b6a29d66ee2875"
     },
     {
       "path": "shared/codemode-runner/guest.ts",
@@ -1031,7 +1031,7 @@
     },
     {
       "path": "shared/codemode-runner/runner.ts",
-      "sha256": "6a62cf1a7b02aea34f3f622e191a750b6b98a5478246c90470b1ee633d74465e"
+      "sha256": "2632e2ef44a696babf1cd245316896eaf092c70593663c22a046389f9830c416"
     },
     {
       "path": "shared/codemode-runner/worker.ts",
@@ -1055,19 +1055,19 @@
     },
     {
       "path": "shared/mcp-tool-contract/codeModeResultTypes.d.ts",
-      "sha256": "1e52b5b605e8fd2283096c7e647d61264a3766fcba9ed575562dcd70418c9fe2"
+      "sha256": "702fb520f0f036539786106cf276096b6d064780626c87d61302af9f152d6f36"
     },
     {
       "path": "shared/mcp-tool-contract/generated/crystal.hosted.d.ts",
-      "sha256": "d9e06d9c017fad920bc40e334e8bd5f1acb823d97ac162a3fdb63fd695188540"
+      "sha256": "fa917e4e28c711121eb9db6bbfb0ec8fca28738cb7c22af2da93a90093034084"
     },
     {
       "path": "shared/mcp-tool-contract/generated/crystal.local.d.ts",
-      "sha256": "ca02401f841e7ec583a522cd33ab7d04c9727a09c45fd277083ce0336410f406"
+      "sha256": "c26ee043649fad97e2f35d5232cf291f911476ab5f4417638813f736074ce060"
     },
     {
       "path": "shared/mcp-tool-contract/toolContract.ts",
-      "sha256": "ed2595a52b7151936ff204ef75ed631e5f020d2f86bd76286df99ab30a54cba8"
+      "sha256": "5137a5c70cbff4b0d81e4f129cf4cc076f3195e31b27cad91991b7bbcc9bf43d"
     },
     {
       "path": "shared/telemetry/v1.schema.json",

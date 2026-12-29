@@ -164,7 +164,7 @@ export const memoriesExport = httpAction(async (ctx, request) => {
   try {
     result = await ctx.runQuery(internal.crystal.memoriesExport.listMemoriesForExport, {
       userId: keyRecord.userId,
-      cursor: cursor ?? null,
+      cursor: cursor || null,
       pageSize,
       store: storeRaw,
       category: categoryRaw,

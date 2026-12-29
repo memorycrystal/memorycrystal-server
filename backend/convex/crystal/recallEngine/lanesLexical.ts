@@ -194,6 +194,7 @@ async function lexicalCandidate(
     createdAt: source.createdAt,
     source: source.source,
     supersededByMemoryId: source.supersededByMemoryId,
+    supersedesMemoryId: source.supersedesMemoryId,
     knowledgeBaseId: source.knowledgeBaseId ? String(source.knowledgeBaseId) : undefined,
     knowledgeBaseName: source.knowledgeBaseName,
     kbAgentPriority: source.kbAgentPriority,

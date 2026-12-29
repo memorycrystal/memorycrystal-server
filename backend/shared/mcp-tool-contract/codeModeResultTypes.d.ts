@@ -195,6 +195,8 @@ interface RememberedMemory {
   /** Set when the same text was already saved; id is that memory. */
   deduped?: true;
   freshnessWarning?: unknown;
+  /** Notes about the saved text, such as a value that is masked when it is read back. */
+  warnings?: string[];
 }
 
 /** RememberedMemory, or skipped when the backend saved nothing. */
@@ -256,4 +258,6 @@ interface KnowledgeBaseQueryResult {
     vectorScore?: number;
     textMatchScore?: number;
   }[];
+  /** Why nothing was searched, for example because this agent may not read the knowledge base. */
+  warnings?: string[];
 }

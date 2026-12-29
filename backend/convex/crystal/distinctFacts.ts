@@ -1,49 +1,65 @@
 /**
  * Near-duplicate vectors do not prove that two texts state the same fact. "Keep backups for 30 days" and "Keep backups
  * for 60 days" score up to 0.999, and so do pairs that differ by one name, one weekday or one "never", in any language.
- * Before a merge archives the newer text, these rules check that both say the same thing in the same words. A wrong "distinct" only keeps two similar memories; a wrong "same"
- * loses a fact, so every rule leans towards keeping both.
+ * Before a merge archives the newer text, these rules check that both say the same thing in the same words. A wrong
+ * "distinct" only keeps two similar memories; a wrong "same" loses a fact, so every rule leans towards keeping both.
  */
 
-/** Words that carry no fact of their own. Tense, modality and pronouns do, so they are not here. */
-const FILLER = new Set(["a", "an", "the", "is", "are", "am", "be", "do", "does", "that", "also", "please"]);
+/** Words that carry no fact of their own. "A" does (hepatitis A), and so do tense, modality and pronouns. */
+const FILLER = new Set(["the", "is", "are", "be", "do", "does", "that", "also", "please"]);
 
 /** English spellings of one meaning. Everything else must match word for word. */
 const SAME_WORD = new Map<string, string>([
-  ...["not", "never", "cannot"].map((word) => [word, "not"] as const),
+  ["never", "not"],
   ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
     .map((word, value) => [word, String(value)] as const),
 ]);
 
-/** Numbers with their sign, words with inner punctuation (8.5, 10:30, v1.2.3, PR-412), and symbols that carry meaning. */
-const TOKEN = /(?<![\p{L}\p{N}])[-−](?=[\p{N}.])|[\p{L}\p{N}\p{M}]+(?:[.,:/_'-][\p{L}\p{N}\p{M}]+)*|[\p{Sc}\p{Sm}\p{So}%&#@*](?=\S)|!(?=[\p{L}\p{N}=])|[\p{Sc}\p{So}%]/gu;
+/**
+ * Words with inner punctuation (8.5, 10:30, v1.2.3, PR-412), decimals such as .5, a feet or inch mark after a number, and
+ * every other mark by itself: "> 90" is not "< 90". Only full stops, commas, colons, semicolons, quotes, parentheses and a
+ * closing exclamation mark say nothing.
+ */
+const TOKEN = /(?<![\p{L}\p{N}])\.\p{N}+|[\p{L}\p{N}\p{M}]+(?:[.,:/_'-][\p{L}\p{N}\p{M}]+)*|(?<=\p{N})["']|!(?=[\p{L}\p{N}=])|\.{2,}(?=[\p{L}\p{N}])|[^\s\p{L}\p{N}.,;:!"'()“”„«»‹›‘‚…¿¡]/gu;
 
 function tokensOf(text: string): string[] {
   const tokens: string[] = [];
-  const normalized = text.normalize("NFKC").replace(/[’`]/g, "'").replace(/n't\b/gi, " not").replace(/\bcan not\b/gi, "cannot");
+  const normalized = text.normalize("NFC").replace(/[’`]/g, "'")
+    .replace(/\bcan(?:'t| not)\b/gi, "cannot").replace(/n't\b/gi, " not");
   for (const [raw] of normalized.matchAll(TOKEN)) {
     const lower = raw.toLowerCase();
-    if (FILLER.has(lower)) continue;
     // "1,200" and "1200" are the same number.
-    if (/^\p{N}/u.test(lower)) tokens.push(raw.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""));
-    // The case of a code, a flag letter or a camelCase name is part of it: `-p` and `-P` are different.
-    else if (/\p{N}|_|^\p{L}$|\p{Ll}\p{Lu}/u.test(raw)) tokens.push(raw === "I" ? "i" : raw);
-    else tokens.push(SAME_WORD.get(lower) ?? (/^[a-z']{4,}$/.test(lower) ? lower.replace(/(?:'s|(?<!s)s)$/, "") : lower));
+    if (/^\p{N}/u.test(raw)) tokens.push(raw.replace(/(?<=\d),(?=\d{3}(?!\d))/g, ""));
+    // The case of a code, a flag letter, a camelCase name or an abbreviation is part of it: `-p` and `-P`, "IT" and "it".
+    else if (/\p{N}|_|^\p{L}$|\p{Ll}\p{Lu}|^\p{Lu}{2,}$/u.test(raw)) tokens.push(raw === "NOT" || raw === "NEVER" ? "not" : raw);
+    else if (!FILLER.has(lower)) tokens.push(SAME_WORD.get(lower) ?? lower);
   }
   return tokens;
 }
 
 export type FactText = { title?: string | null; text: string };
 
+/** True when the words that both lists have come in the same order. */
+function sharedInOrder(words: string[], others: string[]): boolean {
+  let position = 0;
+  for (const word of words.filter((word) => others.includes(word))) {
+    position = others.indexOf(word, position) + 1;
+    if (position === 0) return false;
+  }
+  return true;
+}
+
 /**
- * True unless both texts say the same words in the same order, apart from filler, case and punctuation, and the newer
- * title names nothing that the existing memory lacks. A word that only the existing text has also counts: without
+ * True unless both texts say the same words in the same order, apart from filler, case and closing punctuation, and the
+ * newer title names nothing that the existing memory lacks. A word that only the existing text has also counts: without
  * "proposed", "rarely" or "until noon" the newer text says something else, and no list of such words is complete.
  */
 export function statesDistinctFact(newer: FactText, existing: FactText): boolean {
   const text = tokensOf(existing.text);
   const newerText = tokensOf(newer.text);
   if (newerText.length !== text.length || newerText.some((token, index) => token !== text[index])) return true;
-  const known = new Set([...tokensOf(existing.title ?? ""), ...text].map((token) => token.toLowerCase()));
-  return tokensOf(newer.title ?? "").some((token) => !known.has(token.toLowerCase()));
+  const title = tokensOf(existing.title ?? "");
+  const newerTitle = tokensOf(newer.title ?? "");
+  const known = new Set([...title, ...text]);
+  return newerTitle.some((token) => !known.has(token)) || !sharedInOrder(newerTitle, title);
 }

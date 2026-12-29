@@ -3186,7 +3186,7 @@ const runKnowledgeBaseQuery: any = async (
     allowIndexedFill?: boolean;
     skipAccessBookkeeping?: boolean;
   }
-) : Promise<{ knowledgeBase: KnowledgeBaseDoc; memories: Array<any>; retrieval?: Record<string, any>; degradation?: Record<string, any> } | { knowledgeBase: KnowledgeBaseDoc; memories: []; retrieval?: Record<string, any>; degradation?: Record<string, any> }> => {
+) : Promise<{ knowledgeBase: KnowledgeBaseDoc; memories: Array<any>; retrieval?: Record<string, any>; degradation?: Record<string, any> } | { knowledgeBase: KnowledgeBaseDoc; memories: []; warnings?: string[]; retrieval?: Record<string, any>; degradation?: Record<string, any> }> => {
   const knowledgeBase = await ctx.runQuery(
     internal.crystal.knowledgeBases.getKnowledgeBaseByIdInternal,
     { knowledgeBaseId: args.knowledgeBaseId }
@@ -3199,7 +3199,12 @@ const runKnowledgeBaseQuery: any = async (
   const { effectiveAgentId, queryChannel } =
     resolveDirectKnowledgeBaseQueryContext(knowledgeBase, args);
   if (!isKnowledgeBaseVisibleToAgent(knowledgeBase, effectiveAgentId, queryChannel ?? "")) {
-    return { knowledgeBase, memories: [] };
+    const reason = !knowledgeBase.isActive
+      ? "This knowledge base is not active, so it was not searched."
+      : effectiveAgentId
+        ? "This knowledge base is limited to certain agents, and the agentId of this request is not one of them, so it was not searched."
+        : "This knowledge base is limited to certain agents, so it was not searched. Pass the agentId of an agent that may read it.";
+    return { knowledgeBase, memories: [], warnings: [reason] };
   }
 
   const normalizedLimit = Math.min(Math.max(args.limit ?? 8, 1), 20);

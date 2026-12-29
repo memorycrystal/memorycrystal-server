@@ -170,6 +170,8 @@ interface RememberedMemory {
   /** Set when the same text was already saved; id is that memory. */
   deduped?: true;
   freshnessWarning?: unknown;
+  /** Notes about the saved text, such as a value that is masked when it is read back. */
+  warnings?: string[];
 }
 /** RememberedMemory, or skipped when the backend saved nothing. */
 type RememberResult = RememberedMemory | { ok: true; skipped: true; reason: string };
@@ -225,6 +227,8 @@ interface KnowledgeBaseQueryResult {
     vectorScore?: number;
     textMatchScore?: number;
   }[];
+  /** Why nothing was searched, for example because this agent may not read the knowledge base. */
+  warnings?: string[];
 }
 type CheckpointArgs = {
   /** create (default) or list */ mode?: "create" | "list";
@@ -436,7 +440,7 @@ type SearchMessagesArgs = {
   /** Skip this many ranked results for pagination; use response.pagination.nextOffset to walk the full set. (min 0) */ offset?: number;
 };
 interface CrystalMethods {
-  /** Lexical search over retained short-term messages. It does not embed the query. Scope with channel and sessionKey, bound a window with sinceMs, fromMs, toMs, startDate, or endDate, and page with offset (response.pagination.hasMore/nextOffset). Never assume the first page is complete; walk all pages before asserting a date range is empty. It is not graph-ranked broad recall. Classic tool: crystal_search_messages. */
+  /** Lexical search over retained short-term messages. It does not embed the query. Messages of a private channel are found only when channel names it. Scope with channel and sessionKey, bound a window with sinceMs, fromMs, toMs, startDate, or endDate, and page with offset (response.pagination.hasMore/nextOffset). Never assume the first page is complete; walk all pages before asserting a date range is empty. It is not graph-ranked broad recall. Classic tool: crystal_search_messages. */
   searchMessages(args: SearchMessagesArgs): Promise<MessagesResult>;
 }
 type StatsArgs = {
