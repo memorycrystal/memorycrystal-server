@@ -3,8 +3,8 @@
   "name": "memorycrystal-local-backend",
   "version": "0.10.2-server",
   "installerCompatibility": ">=0.8.0-local-first",
-  "createdAt": "2026-12-29T05:27:30.000Z",
-  "sourceDateEpoch": 1798522050,
+  "createdAt": "2026-12-29T05:56:12.000Z",
+  "sourceDateEpoch": 1798523772,
   "requiredPorts": [
     3210,
     3211,
@@ -83,7 +83,7 @@
     },
     {
       "path": "convex/_generated/api.d.ts",
-      "sha256": "2005eb668dae9cd2e1804012a03a4ffaab08153bf44e2f7717744efb4b1ccdaa"
+      "sha256": "048186080683b6192a51b1b8f2e244f7cdf67edf8d511071ece3276f53c032ed"
     },
     {
       "path": "convex/_generated/api.js",
@@ -159,7 +159,7 @@
     },
     {
       "path": "convex/crystal/accountRateLimit.ts",
-      "sha256": "02a487e14490385cb3dfafbcb814b71cb45bc64c149dd8c3f051f6e486f3dd36"
+      "sha256": "d4d5c6ae9fbc8c7b850a2ab972f983d02cf9ad8f98d134b69ee3bd25f56f3492"
     },
     {
       "path": "convex/crystal/adminEmails.ts",
@@ -227,7 +227,7 @@
     },
     {
       "path": "convex/crystal/buildInfo.generated.ts",
-      "sha256": "cb377ace9f9358d8b88f7bed1e1e57a9e972aa7b6c6c61a99a309e64fc3381a5"
+      "sha256": "352a911581b697fc31db46338d655ca53f51f198bdddb0d0848c2c00fafe710d"
     },
     {
       "path": "convex/crystal/buildInfo.ts",
@@ -455,7 +455,7 @@
     },
     {
       "path": "convex/crystal/mcp.ts",
-      "sha256": "5e2595f671294eaa6352449c84151f819c2a0a48837e1e0fabfe2bc1f9883126"
+      "sha256": "09aa45c2c6fdd9f70455a86d6a6a895b921631c964460596585073ac87c66812"
     },
     {
       "path": "convex/crystal/memories.ts",
@@ -571,7 +571,7 @@
     },
     {
       "path": "convex/crystal/recall.ts",
-      "sha256": "7ccce35d33943010668cd31751f4d1cade93a636f1ed20636bf353811c50f932"
+      "sha256": "3022a86856878e8be9006439221ad4c34fa2dc5e74e10b3e4aaeabcedb11d94a"
     },
     {
       "path": "convex/crystal/recallBudgetPolicy.ts",
@@ -671,11 +671,11 @@
     },
     {
       "path": "convex/crystal/recallEngine/limits.ts",
-      "sha256": "930fd322153230b2b8bdbaa42cea430e742b4e7859aac2ca6dfbfe6794b8652a"
+      "sha256": "64d4d17ab04b4a5af3186dcbbdfaebf4f5142e58239890086ee1d351e0766dad"
     },
     {
       "path": "convex/crystal/recallEngine/memoryPolicy.ts",
-      "sha256": "1d5d3dbbae4c3c89d9a0e5ab7fc3d02607ed4543d40a210abb9f4ea8dac326b6"
+      "sha256": "2703efd0fa4bdde2d3a183b1505b60d24b4a19722a9b5b824ecc6b3a3bc12c59"
     },
     {
       "path": "convex/crystal/recallEngine/messagePolicy.ts",
@@ -736,6 +736,10 @@
     {
       "path": "convex/crystal/recallHealthStats.ts",
       "sha256": "a2b6767fd6bfef1f8f992997b6ef3c5e06f401fe196d42c541ea891ed86d3ad3"
+    },
+    {
+      "path": "convex/crystal/recallPath.ts",
+      "sha256": "39582a488a3b6d9a3c1c41cefbcf8289db3322192fa7297dc30d4162dfb3536c"
     },
     {
       "path": "convex/crystal/recallProvenance.ts",

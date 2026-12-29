@@ -203,6 +203,7 @@ import type * as crystal_recallEngine_sourceRole from "../crystal/recallEngine/s
 import type * as crystal_recallEngine_topicalQuery from "../crystal/recallEngine/topicalQuery.js";
 import type * as crystal_recallEngine_types from "../crystal/recallEngine/types.js";
 import type * as crystal_recallHealthStats from "../crystal/recallHealthStats.js";
+import type * as crystal_recallPath from "../crystal/recallPath.js";
 import type * as crystal_recallProvenance from "../crystal/recallProvenance.js";
 import type * as crystal_recallRanking from "../crystal/recallRanking.js";
 import type * as crystal_recallScopeBackfill from "../crystal/recallScopeBackfill.js";
@@ -448,6 +449,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/recallEngine/topicalQuery": typeof crystal_recallEngine_topicalQuery;
   "crystal/recallEngine/types": typeof crystal_recallEngine_types;
   "crystal/recallHealthStats": typeof crystal_recallHealthStats;
+  "crystal/recallPath": typeof crystal_recallPath;
   "crystal/recallProvenance": typeof crystal_recallProvenance;
   "crystal/recallRanking": typeof crystal_recallRanking;
   "crystal/recallScopeBackfill": typeof crystal_recallScopeBackfill;

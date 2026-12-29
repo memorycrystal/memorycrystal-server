@@ -100,6 +100,7 @@ import { getMemoryProjectId, normalizeProjectId, parseJsonObject } from "./recal
 import { analyzeQuery, hasConflictingIdentifier, scoreQueryMatch, scoringText } from "./recallEngine/queryAnalysis";
 import { RECALL_V2_CALIBRATION } from "./recallRanking";
 import type { RecallPorts } from "./recallEngine/types";
+export { bumpAccessCounts, checkKeyAndAccountRateLimit, writeAuditLog } from "./recallPath";
 export { recallDedupeKey } from "./recallEngine/dedupe";
 import { rawContentExpiresAt, resolveSensoryRawTtlDays } from "./retention";
 import { deriveTier } from "./userProfiles";
@@ -2388,12 +2389,6 @@ export const checkDeepHealthRateLimit = internalMutation({
     checkAndIncrementWindow(ctx, key, DEEP_HEALTH_LIMIT_PER_WINDOW),
 });
 
-export const checkKeyAndAccountRateLimit = internalMutation({
-  args: { userId: v.string(), key: v.optional(v.string()) },
-  handler: async (ctx, { userId, key }): Promise<RateLimitResult> =>
-    checkKeyAndAccountWindows(ctx, userId, key),
-});
-
 async function withRateLimit(
   ctx: ActionCtx,
   keyHash: string,
@@ -2402,7 +2397,7 @@ async function withRateLimit(
   const key = `mcp:${keyHash}`;
   const result = userId === undefined
     ? await ctx.runMutation(internal.crystal.mcp.checkAndIncrementRateLimit, { key })
-    : await ctx.runMutation(internal.crystal.mcp.checkKeyAndAccountRateLimit, { key, userId });
+    : await ctx.runMutation(internal.crystal.recallPath.checkKeyAndAccountRateLimit, { key, userId });
   if (!result.allowed) {
     return new Response(JSON.stringify({ error: "Rate limit exceeded." }), {
       status: 429,
@@ -2465,7 +2460,7 @@ async function auditLog(
 ) {
   // A failed audit enqueue is logged and never breaks the request.
   try {
-    await enqueueBookkeeping(ctx, internal.crystal.mcp.writeAuditLog, {
+    await enqueueBookkeeping(ctx, internal.crystal.recallPath.writeAuditLog, {
       userId,
       keyHash,
       action,
@@ -2481,24 +2476,6 @@ async function auditLog(
     /* never let audit logging break the request */
   }
 }
-
-export const writeAuditLog = internalMutation({
-  args: {
-    userId: v.string(),
-    keyHash: v.string(),
-    action: v.string(),
-    ts: v.number(),
-    actorUserId: v.optional(v.string()),
-    effectiveUserId: v.optional(v.string()),
-    targetUserId: v.optional(v.string()),
-    targetType: v.optional(v.string()),
-    targetId: v.optional(v.string()),
-    meta: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    await ctx.db.insert("crystalAuditLog", args);
-  },
-});
 
 export const mcpCapture = mcpHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
@@ -2673,7 +2650,7 @@ function buildMcpRecallPorts(
         `mcp.recall.credit.${args.surface}`);
     },
     textSearch: (args) => args.recallFilters
-      ? collectFilteredMemoryTextHits((ref, query) => ctx.runQuery(ref, query), internal.crystal.recall.searchMemoryTextIndexPage, { userId: args.userId, query: args.query, limit: args.limit, ...(args.agentLayer ? { agentLayerRefill: agentLayerRefillEnabled(args.agentLayer) } : {}) })
+      ? collectFilteredMemoryTextHits((ref, query) => ctx.runQuery(ref, query), internal.crystal.recallPath.searchMemoryTextIndexPage, { userId: args.userId, query: args.query, limit: args.limit, ...(args.agentLayer ? { agentLayerRefill: agentLayerRefillEnabled(args.agentLayer) } : {}) })
       : ctx.runQuery(internal.crystal.recall.searchMemoriesByText, { userId: args.userId, query: args.query, limit: args.limit }),
     recent: (args) => ctx.runQuery(internal.crystal.mcp.listRecentMemories, {
       userId: args.userId, limit: args.limit, channel: args.channel, sessionKey: args.sessionKey,
@@ -2742,7 +2719,7 @@ function buildMcpRecallPorts(
     shapeMessages: (messages, includeEmbeddings) => shapeMessagesForHttp(messages, includeEmbeddings),
     includeEmbeddings: () => shouldIncludeEmbeddings(body),
     bookkeep: (memoryIds) => {
-      void scheduleMutationOrFallback(ctx, internal.crystal.mcp.bumpAccessCounts, { memoryIds });
+      void scheduleMutationOrFallback(ctx, internal.crystal.recallPath.bumpAccessCounts, { memoryIds });
     },
     resolveReach: (args) => resolveTieredVectorReachPolicy(args),
   };
@@ -3599,7 +3576,7 @@ export const mcpGetMemory = mcpHttpAction(async (ctx, request) => {
     return json({ error: "Memory not found" }, 404);
   }
 
-  await scheduleMutationOrFallback(ctx, internal.crystal.mcp.bumpAccessCounts, {
+  await scheduleMutationOrFallback(ctx, internal.crystal.recallPath.bumpAccessCounts, {
     memoryIds: [String(memory._id)],
   });
 
@@ -5525,67 +5502,6 @@ export const getMemoryVectorByMemoryId = internalQuery({
 export const getSnapshotById = internalQuery({
   args: { snapshotId: v.id("crystalSnapshots") },
   handler: async (ctx, { snapshotId }) => ctx.db.get(snapshotId),
-});
-
-function recallAccessFreshnessMs(): number {
-  const configured = Number(process.env.MC_RECALL_ACCESS_FRESHNESS_MS ?? 0);
-  return Number.isFinite(configured) && configured > 0
-    ? Math.trunc(configured)
-    : 0;
-}
-
-export const bumpAccessCounts = internalMutation({
-  args: { memoryIds: v.array(v.string()) },
-  handler: async (ctx, { memoryIds }) => {
-    const now = Date.now();
-    const freshnessMs = recallAccessFreshnessMs();
-    const recallDeltasByUser = new Map<
-      string,
-      { activeRecallCountDelta: number; activeRecalledMemoriesDelta: number }
-    >();
-
-    for (const id of new Set(memoryIds)) {
-      const doc = (await ctx.db.get(id as any)) as {
-        userId?: string;
-        archived?: boolean;
-        accessCount?: number;
-        lastAccessedAt?: number;
-      } | null;
-      if (!doc) continue;
-      // Self-hosted deployments can coalesce repeated hits for a short window.
-      // Apart from reducing write amplification, this lets an OCC retry observe
-      // the winning mutation's fresh timestamp and return without fighting the
-      // same hot memory document again.
-      if (
-        freshnessMs > 0 &&
-        typeof doc.lastAccessedAt === "number" &&
-        now - doc.lastAccessedAt < freshnessMs
-      ) {
-        continue;
-      }
-      const previousAccessCount = doc.accessCount ?? 0;
-      await ctx.db.patch(id as any, {
-        accessCount: previousAccessCount + 1,
-        lastAccessedAt: now,
-        lastRecalledAt: now,
-      });
-      if (!doc.userId || doc.archived) continue;
-
-      const currentDelta = recallDeltasByUser.get(doc.userId) ?? {
-        activeRecallCountDelta: 0,
-        activeRecalledMemoriesDelta: 0,
-      };
-      currentDelta.activeRecallCountDelta += 1;
-      if (previousAccessCount === 0) {
-        currentDelta.activeRecalledMemoriesDelta += 1;
-      }
-      recallDeltasByUser.set(doc.userId, currentDelta);
-    }
-
-    for (const [userId, delta] of recallDeltasByUser) {
-      await applyDashboardTotalsDelta(ctx, userId, delta);
-    }
-  },
 });
 
 type EmbeddingPatchSkipReason =

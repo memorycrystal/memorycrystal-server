@@ -3,6 +3,7 @@
  * Imports the ILL-311 matcher; it does not reimplement the five-row table.
  * Knowledge-base visibility stays on its own path.
  */
+import { MEMORY_TEXT_PAGE_SIZE } from "./limits";
 import { classifyChannel, loadWorkChannelAllowlist } from "../channelClassifier";
 import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../knowledgeBases";
 import { MEMORY_VECTOR_READ_BATCH } from "../memoryVectors";
@@ -17,7 +18,7 @@ import { normalizeProjectId, parseJsonObject } from "./sourceRole";
 const ENABLED = new Set(["1", "true", "on", "yes"]);
 
 /** One search-index page. A query paginates once; the action loops pages. */
-export const MEMORY_TEXT_PAGE_SIZE = 200;
+export { MEMORY_TEXT_PAGE_SIZE };
 /**
  * Per-index cap. With RECALL_FILTER_REFILL on, each index reads further, up to this many hits, only when the
  * checks applied to the first window before ranking (visibility, project, store,

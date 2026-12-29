@@ -24,6 +24,7 @@ import { collectFilteredMemoryTextHits, hydrateRecallMemories, MEMORY_TEXT_PAGE_
 /** Title and recallText reads stay at 50 unless a caller is not this query. */
 export const MEMORY_TEXT_AUXILIARY_CAP = 50;
 
+export { searchMemoryTextIndexPage } from "./recallPath";
 export { projectMemoryWithoutEmbedding } from "./projectMemoryWithoutEmbedding";
 export { RECALL_MODE_PRESETS } from "./recallEngine/presets";
 export { normalizeTagList, resolveDefaultLimit } from "./recallEngine/limits";
@@ -339,55 +340,6 @@ export const searchMemoriesByText = internalQuery({
   },
 });
 
-/**
- * One search index, one paginate, ids only. With RECALL_FILTER_REFILL on, the recall action loops this to
- * 256 hits per index only when the checks applied to the first window before
- * ranking (visibility, project, store, category and tag filters, the
- * cross-session filter, the identifier-conflict exclusion and rows without
- * usable content) removed more than half of its unique ids.
- */
-export const searchMemoryTextIndexPage = internalQuery({
-  args: {
-    userId: v.string(),
-    query: v.string(),
-    index: v.union(v.literal("content"), v.literal("title"), v.literal("recallText")),
-    cursor: v.optional(v.union(v.string(), v.null())),
-    pageSize: v.optional(v.number()),
-    knowledgeBaseId: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const pageSize = Math.min(MEMORY_TEXT_PAGE_SIZE, Math.max(1, Math.trunc(args.pageSize ?? MEMORY_TEXT_PAGE_SIZE)));
-    const kbId = args.knowledgeBaseId
-      ? (args.knowledgeBaseId as Id<"knowledgeBases">)
-      : undefined;
-    const indexName = args.index === "title"
-      ? "search_title"
-      : args.index === "recallText"
-        ? "search_recall_text"
-        : "search_content";
-    const field = args.index === "title" ? "title" : args.index === "recallText" ? "recallText" : "content";
-    try {
-      const page = await ctx.db
-        .query("crystalMemories")
-        .withSearchIndex(indexName, (q) => {
-          const scoped = q.search(field, args.query).eq("userId", args.userId).eq("archived", false);
-          return scoped.eq("knowledgeBaseId", kbId);
-        })
-        .paginate({ numItems: pageSize, cursor: args.cursor ?? null });
-      return {
-        ids: page.page.map((doc) => String(doc._id)),
-        continueCursor: page.continueCursor,
-        isDone: page.isDone,
-      };
-    } catch (error) {
-      if (args.index === "recallText" && String((error as { message?: string })?.message ?? error).includes("split")) {
-        return { ids: [] as string[], continueCursor: "", isDone: true };
-      }
-      throw error;
-    }
-  },
-});
-
 function toRecallResult(memory: any): RecallResult {
   const scoreValue = Number(memory?.score ?? 0);
   const vectorScore = Number(memory?.vectorScore ?? memory?._score);
@@ -451,7 +403,7 @@ export function buildRecallMemoriesPorts(ctx: any, userId: string): RecallPorts 
     textSearch: (args) => args.recallFilters
       ? collectFilteredMemoryTextHits(
           (ref, query) => ctx.runQuery(ref, query),
-          internal.crystal.recall.searchMemoryTextIndexPage,
+          internal.crystal.recallPath.searchMemoryTextIndexPage,
           { userId: args.userId, query: args.query, limit: args.limit, ...(args.agentLayer ? { agentLayerRefill: agentLayerRefillEnabled(args.agentLayer) } : {}) },
         )
       : ctx.runQuery(internal.crystal.recall.searchMemoriesByText, {
