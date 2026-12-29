@@ -3,8 +3,8 @@
   "name": "memorycrystal-local-backend",
   "version": "0.10.2-server",
   "installerCompatibility": ">=0.8.0-local-first",
-  "createdAt": "2026-12-29T03:00:15.000Z",
-  "sourceDateEpoch": 1798513215,
+  "createdAt": "2026-12-29T03:10:11.000Z",
+  "sourceDateEpoch": 1798513811,
   "requiredPorts": [
     3210,
     3211,
@@ -227,7 +227,7 @@
     },
     {
       "path": "convex/crystal/buildInfo.generated.ts",
-      "sha256": "110d2311fdcfe236ebf132c385eb452eb4a48db4458328a3bbcd4867e8c7b045"
+      "sha256": "8b1ad3b78e3a2329e5b5fb9640470933007674562f811f7e4af50e0fd0ca628c"
     },
     {
       "path": "convex/crystal/buildInfo.ts",
@@ -355,7 +355,7 @@
     },
     {
       "path": "convex/crystal/embeddings.ts",
-      "sha256": "cc1773d61e40a62426cfefa88bdd941adb21daf1f7abc61c3ccce6c69176c825"
+      "sha256": "0b89d2fabaf318b5329e83ea614376bb2cef06d74c1016b45a197b76573fe2f3"
     },
     {
       "path": "convex/crystal/evalStats.ts",

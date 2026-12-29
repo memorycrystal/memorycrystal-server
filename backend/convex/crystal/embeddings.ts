@@ -8,6 +8,7 @@ import type { ActionCtx } from "../_generated/server";
 import { finalizeEmbeddingInput } from "./embeddingInput";
 import { requestHedged, type HedgeAdmission } from "./hedgedRequest";
 import { requestOpenRouter, recordMissingOpenRouterKey } from "./providerGateway";
+import { awaitEnqueue } from "./requestEnqueues";
 import {
   embeddedTitle,
   requestOllamaEmbeddings,
@@ -123,7 +124,9 @@ async function writeCachedEmbedding(
   }
   embedTextCache.set(scope.memoryKey, { expiresAt: Date.now() + EMBED_TEXT_CACHE_TTL_MS, value: vector });
   if (scope.persistentKey && scope.profile?.kind === "ollama") {
-    await storeLocalQueryEmbedding(ctx, scope.persistentKey, scope.userId, vector.slice(0, scope.profile.nativeDimensions));
+    // The recall that computed the vector searches with it now; the request only waits for this write at its end.
+    const native = vector.slice(0, scope.profile.nativeDimensions);
+    await awaitEnqueue(ctx, storeLocalQueryEmbedding(ctx, scope.persistentKey, scope.userId, native));
   }
 }
 
