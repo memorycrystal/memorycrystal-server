@@ -55,6 +55,8 @@ export interface AnalyzedQuery {
 
 export interface QueryMatchSignals {
   lexicalScore: number;
+  /** Every informative word of the query is a whole word of the title, tags or text. */
+  allTermsMatch: boolean;
   identifierScore: number;
   identifierMatch: boolean;
   requestedPrTicketMatch: boolean;
@@ -317,12 +319,14 @@ export function scoreQueryMatch(
   const tagIndex: IndexedText = { text: tagText };
 
   let termCoverage = 0;
+  let matchedTerms = 0;
   for (const term of analyzed.informativeTerms) {
     const weight = includesWholeTerm(titleIndex, term) ? 1
       : includesWholeTerm(tagIndex, term) ? 0.8
         : includesWholeTerm(bodyIndex, term) ? 0.6
           : 0;
     termCoverage += weight;
+    if (weight > 0) matchedTerms += 1;
   }
   if (analyzed.informativeTerms.length) termCoverage /= analyzed.informativeTerms.length;
 
@@ -340,6 +344,7 @@ export function scoreQueryMatch(
   const identifier = exactIdentifierMatch(analyzed, allText, [titleIndex, bodyIndex, tagIndex]);
   return {
     lexicalScore: clamp01(termCoverage * 0.75 + phraseScore * 0.25),
+    allTermsMatch: matchedTerms > 0 && matchedTerms === analyzed.informativeTerms.length,
     identifierScore: identifier.score,
     identifierMatch: identifier.matched,
     requestedPrTicketMatch: identifier.requestedPrTicketMatch,

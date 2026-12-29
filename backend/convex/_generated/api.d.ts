@@ -106,6 +106,7 @@ import type * as crystal_eval_recallV2Harness from "../crystal/eval/recallV2Harn
 import type * as crystal_eval_recordedFixture from "../crystal/eval/recordedFixture.js";
 import type * as crystal_evalStats from "../crystal/evalStats.js";
 import type * as crystal_exactDuplicate from "../crystal/exactDuplicate.js";
+import type * as crystal_factUpdates from "../crystal/factUpdates.js";
 import type * as crystal_forgetting from "../crystal/forgetting.js";
 import type * as crystal_freshnessClassifier from "../crystal/freshnessClassifier.js";
 import type * as crystal_frontendJobs from "../crystal/frontendJobs.js";
@@ -140,6 +141,8 @@ import type * as crystal_memoryHealthProbe from "../crystal/memoryHealthProbe.js
 import type * as crystal_memoryHealthRubric from "../crystal/memoryHealthRubric.js";
 import type * as crystal_memoryHealthSample from "../crystal/memoryHealthSample.js";
 import type * as crystal_memoryInlineStrip from "../crystal/memoryInlineStrip.js";
+import type * as crystal_memoryPartEmbedder from "../crystal/memoryPartEmbedder.js";
+import type * as crystal_memoryParts from "../crystal/memoryParts.js";
 import type * as crystal_memoryText from "../crystal/memoryText.js";
 import type * as crystal_memoryVectorAudit from "../crystal/memoryVectorAudit.js";
 import type * as crystal_memoryVectorParity from "../crystal/memoryVectorParity.js";
@@ -352,6 +355,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/eval/recordedFixture": typeof crystal_eval_recordedFixture;
   "crystal/evalStats": typeof crystal_evalStats;
   "crystal/exactDuplicate": typeof crystal_exactDuplicate;
+  "crystal/factUpdates": typeof crystal_factUpdates;
   "crystal/forgetting": typeof crystal_forgetting;
   "crystal/freshnessClassifier": typeof crystal_freshnessClassifier;
   "crystal/frontendJobs": typeof crystal_frontendJobs;
@@ -386,6 +390,8 @@ declare const fullApi: ApiFromModules<{
   "crystal/memoryHealthRubric": typeof crystal_memoryHealthRubric;
   "crystal/memoryHealthSample": typeof crystal_memoryHealthSample;
   "crystal/memoryInlineStrip": typeof crystal_memoryInlineStrip;
+  "crystal/memoryPartEmbedder": typeof crystal_memoryPartEmbedder;
+  "crystal/memoryParts": typeof crystal_memoryParts;
   "crystal/memoryText": typeof crystal_memoryText;
   "crystal/memoryVectorAudit": typeof crystal_memoryVectorAudit;
   "crystal/memoryVectorParity": typeof crystal_memoryVectorParity;

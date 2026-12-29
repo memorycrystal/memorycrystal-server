@@ -1781,6 +1781,27 @@ export default defineSchema({
     seq: v.number(),
   }).index("by_key", ["key"]).index("by_seq", ["seq"]).index("by_user", ["userId"]),
 
+  // Local Ollama profiles only: one vector for each part of a long memory
+  // (memoryParts.ts). Hosted deployments never write or read it.
+  localMemoryPartEmbeddings: defineTable({
+    memoryId: v.id("crystalMemories"),
+    userId: v.string(),
+    conversationUserId: v.optional(v.string()),
+    knowledgeBaseId: v.optional(v.id("knowledgeBases")),
+    /** The same scope as the memory's crystalMemoryEmbeddings row. */
+    recallScope: v.optional(v.string()),
+    /** The text the parts were cut from, and where this part is in it. */
+    textHash: v.string(),
+    start: v.number(),
+    end: v.number(),
+    /** The native (not zero-extended) vector. */
+    embedding: v.array(v.float64()),
+  }).index("by_memoryId", ["memoryId"]).index("by_user", ["userId"]).vectorIndex("by_embedding", {
+    vectorField: "embedding",
+    dimensions: 768,
+    filterFields: ["userId", "knowledgeBaseId", "conversationUserId", "recallScope"],
+  }),
+
   // Outbound telemetry queue — local stack writes here on heartbeat cadence
   // and the M6 sender drains it to the cloud `telemetry` HTTP action.
   // M5 lays down the schema; the sender lives in M6.

@@ -34,6 +34,7 @@ export function trimMemory(memory: any, contentMax = RECALL_MEMORY_CONTENT_MAX) 
     title: memory.title,
     content: limited.content,
     ...(limited.truncated ? { truncated: true } : {}),
+    ...(typeof memory.passage === "string" ? { passage: redactSecrets(memory.passage) } : {}),
     store: memory.store,
     category: memory.category,
     tags: filterTags(memory.tags),
@@ -44,6 +45,8 @@ export function trimMemory(memory: any, contentMax = RECALL_MEMORY_CONTENT_MAX) 
     ...(memory.stale === true ? { stale: true } : {}),
     ...(memory.contradicted === true ? { contradicted: true } : {}),
     ...(memory.superseded === true ? { superseded: true } : {}),
+    ...(typeof memory.possiblyOutdatedBy === "string" ? { possiblyOutdatedBy: memory.possiblyOutdatedBy } : {}),
+    ...(typeof memory.channel === "string" ? { channel: memory.channel } : {}),
     // ILL-245 R10: preserve relevance
     ...(typeof memory.relevance === "number" ? { relevance: memory.relevance } : {}),
   };

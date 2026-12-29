@@ -51,7 +51,7 @@ function redactMetadata(metadata: unknown): unknown {
   return reserialized === JSON.stringify(parsed) ? metadata : reserialized;
 }
 
-const AGENT_READ_TEXT_FIELDS = ["title", "content", "summary"] as const;
+const AGENT_READ_TEXT_FIELDS = ["title", "content", "summary", "passage"] as const;
 // String arrays an agent can write back through update, edit and supersede.
 // Each element is redacted like flat text (ILL-360).
 const AGENT_READ_ARRAY_FIELDS = ["tags", "actionTriggers"] as const;
@@ -109,7 +109,8 @@ export function shapeMemoryForAgentRead<T extends Record<string, any>>(
 }
 
 export function shapeRecallMemoryForHttp<T extends Record<string, any>>(memory: T) {
-  return shapeMemoryForAgentRead(memory);
+  const shaped = shapeMemoryForAgentRead(memory);
+  return { ...shaped, memoryId: String(memory.memoryId ?? memory._id) };
 }
 
 export function shapeAssetContextForHttp<T extends Record<string, any>>(asset: T): T {

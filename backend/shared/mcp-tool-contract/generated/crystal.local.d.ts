@@ -22,6 +22,12 @@ interface RecallMemory {
   stale?: true;
   contradicted?: true;
   superseded?: true;
+  /** The memoryId of a newer memory on the same subject. */
+  possiblyOutdatedBy?: string;
+  /** Pass the same channel to read or change this memory by ID. */
+  channel?: string;
+  /** The part of a long memory that matched the query. Private servers only. */
+  passage?: string;
   relevance?: number;
 }
 interface RecallMessage {
@@ -354,7 +360,7 @@ interface CrystalMethods {
 }
 type RememberArgs = {
   /** Short descriptive title (minLength 5, maxLength 80) */ title: string;
-  /** Memory content */ content: string;
+  /** Memory content, at most 50,000 characters (maxLength 50000) */ content: string;
   /** Memory store */ store: "sensory" | "episodic" | "semantic" | "procedural" | "prospective";
   /** Memory category */ category: "decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation";
   /** Tags for the memory */ tags?: string[];

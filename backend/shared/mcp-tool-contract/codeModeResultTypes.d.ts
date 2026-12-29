@@ -32,6 +32,12 @@ interface RecallMemory {
   stale?: true;
   contradicted?: true;
   superseded?: true;
+  /** The memoryId of a newer memory on the same subject. */
+  possiblyOutdatedBy?: string;
+  /** Pass the same channel to read or change this memory by ID. */
+  channel?: string;
+  /** The part of a long memory that matched the query. Private servers only. */
+  passage?: string;
   relevance?: number;
 }
 

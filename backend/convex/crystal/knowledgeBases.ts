@@ -34,6 +34,7 @@ import { logError } from "./crypto";
 import { getMemoryEffectiveText, isCompactRecallEnabled } from "./memoryText";
 import { sha256Hex } from "./crypto";
 import { deleteMemoryVector, recallMemoryIds } from "./memoryVectors";
+import { mainVectorText } from "./memoryParts";
 import { dispatchCreditMutation } from "./recallEngine/budgets";
 import {
   COST_UNIT_BYTES,
@@ -2928,7 +2929,7 @@ export const backfillKBEmbeddings = internalAction({
       );
 
       // Phase 3: Batch embed all texts in a single API call
-      const texts = memoriesWithContent.map(({ effectiveText }) => effectiveText);
+      const texts = memoriesWithContent.map(({ effectiveText }) => mainVectorText(effectiveText));
       const embeddings = await batchEmbedTexts(texts, ctx, {
         userId: args.userId,
         source: "knowledgeBases.backfillKnowledgeBaseEmbeddings",
@@ -3269,8 +3270,10 @@ const runKnowledgeBaseQuery: any = async (
   ]);
 
   const vectorScoreMap = new Map<string, number>();
+  const passages = new Map<string, string>();
   for (const result of vectorResults) {
     vectorScoreMap.set(String(result.memoryId), result.score ?? 0);
+    if (result.passage) passages.set(String(result.memoryId), result.passage);
   }
   // The scorer's relevance floor is on the hosted scale. A tuned local model is scaled onto it for scoring only: the
   // returned rows keep the raw score, because the recall ranking applies its own scale to them.
@@ -3405,7 +3408,8 @@ const runKnowledgeBaseQuery: any = async (
     queryChannel,
     compactRecallEnabled,
   ).slice(0, normalizedLimit)
-    .map((memory) => kbVectorScale ? { ...memory, vectorScore: vectorScoreMap.get(memory.memoryId) ?? 0 } : memory);
+    .map((memory) => kbVectorScale ? { ...memory, vectorScore: vectorScoreMap.get(memory.memoryId) ?? 0 } : memory)
+    .map((memory) => passages.has(memory.memoryId) ? { ...memory, passage: passages.get(memory.memoryId) } : memory);
 
   if (ranked.length > 0 && args.skipAccessBookkeeping !== true) {
     await ctx.runMutation(internal.crystal.mcp.bumpAccessCounts, {

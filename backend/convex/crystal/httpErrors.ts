@@ -47,6 +47,12 @@ const KNOWN_FAILURES: Array<[RegExp, number, string]> = [
   [/InvalidCursor|Failed to parse cursor|invalid[ _]cursor/i, 400, "Invalid cursor. Use the cursor from the previous page, or none for the first page."],
 ];
 
+/** The field a function's argument validator refused, if that is what the error says. The rest of it is internal. */
+export const invalidArgumentField = (message: string): string | undefined =>
+  message.includes("ArgumentValidationError")
+    ? /Path: \.([\w.[\]]+)/.exec(message)?.[1] ?? /missing the required field `(\w+)`/.exec(message)?.[1] ?? "the request body"
+    : undefined;
+
 /** The answer for an error no handler dealt with. Unexpected ones are logged and reported without details. */
 export function errorResponse(error: unknown): Response {
   if (error instanceof HttpInputError) return jsonError(error.message, error.status);
@@ -58,6 +64,6 @@ export function errorResponse(error: unknown): Response {
     if (pattern.test(message)) return jsonError(text, status);
   }
   console.error("[http] request failed:", message);
-  const field = message.includes("ArgumentValidationError") ? /Path: \.([\w.[\]]+)/.exec(message)?.[1] : undefined;
+  const field = invalidArgumentField(message);
   return field ? jsonError(`Invalid value for ${field}`, 400) : jsonError("Internal server error", 500);
 }

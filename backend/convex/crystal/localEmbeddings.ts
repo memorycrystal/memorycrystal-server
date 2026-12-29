@@ -76,6 +76,13 @@ export type LocalRecallTuning = Readonly<{
   lexicalWeight?: number;
   /** Text match a candidate needs, instead of a vector score over the floor, to be kept. */
   lexicalSupportMinimum?: number;
+  /**
+   * The least relevance of a memory that holds every informative word of the query. The model reads only the first part
+   * of a long memory, so a name further down is found by its words alone.
+   */
+  allTermsRelevance?: number;
+  /** An update that ranks at most this far below the memory it updates is placed above it. */
+  updateGapLimit?: number;
   /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
   strongVectorAlone?: number;
 }>;
@@ -110,6 +117,8 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   lexicalWeight: 0.10,
   lexicalSupportMinimum: 0.39,
   strongVectorAlone: 0.81,
+  allTermsRelevance: 0.45,
+  updateGapLimit: 0.25,
 };
 
 /** The active local model's recall tuning, or undefined (hosted and every other profile: the hosted rules). */
@@ -285,6 +294,8 @@ export function embeddedTitle(profile: LocalOllamaProfile, purpose: EmbeddingPur
   return (title ?? "").replace(/[\s|]+/g, " ").trim().slice(0, MAX_EMBEDDED_TITLE_CHARS).trim();
 }
 
+const MAX_QUERY_CHARS = 2_000;
+
 /** The exact text sent to Ollama for one input: the model's task prefix for the purpose, then the text. */
 export function ollamaEmbeddingInput(
   profile: LocalOllamaProfile,
@@ -292,6 +303,8 @@ export function ollamaEmbeddingInput(
   text: string,
   title?: string | null,
 ): string {
+  // Embedding time grows with the text, and a question's subject is in its first lines.
+  if (purpose === "query" && text.length > MAX_QUERY_CHARS) text = text.slice(0, MAX_QUERY_CHARS).replace(/[\ud800-\udbff]$/, "");
   const documentTitle = embeddedTitle(profile, purpose, title);
   if (documentTitle) return `title: ${documentTitle} | text: ${text}`;
   return (profile.taskPrefixes?.[purpose] ?? "") + text;

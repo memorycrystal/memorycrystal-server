@@ -119,10 +119,19 @@ export function trimWriteResponse<T>(result: T): T {
 }
 
 const KNOWLEDGE_HIT_FIELDS = [
-  "memoryId", "title", "content", "store", "category", "tags", "createdAt", "sourceRole", "metadata", "vectorScore", "textMatchScore",
+  "memoryId", "title", "content", "store", "category", "tags", "createdAt", "sourceRole", "metadata", "vectorScore", "textMatchScore", "passage",
 ];
 
 const withoutOwner = ({ userId: _owner, _creationTime: _created, ...base }: Record<string, any>) => base;
+
+/** The refusal when a name fits several knowledge bases, with what the caller needs to choose one. */
+export function ambiguousNameMessage(matches: Array<{ _id: string; scope?: string; isActive?: boolean }>): string {
+  const listed = matches.slice(0, 5).map((kb) => {
+    const notes = [kb.scope ? `scope ${kb.scope}` : "", kb.isActive === false ? "archived" : ""].filter(Boolean);
+    return kb._id + (notes.length ? ` (${notes.join(", ")})` : "");
+  });
+  return `Ambiguous name: ${matches.length} knowledge bases have it. Use knowledgeBaseId with one of: ${listed.join(", ")}`;
+}
 
 /** What the knowledge-base tools answer: bases without their owner's account id, and hits without the ranking internals. */
 export function trimKnowledgeResponse<T>(response: T): T {
@@ -195,7 +204,7 @@ export const crystal_remember: ToolContract = {
   trimmer: "trimRememberResponse",
   input: {
     title: z.string().min(5).max(80).describe("Short descriptive title"),
-    content: z.string().describe("Memory content"),
+    content: z.string().max(50000).describe("Memory content, at most 50,000 characters"),
     store: z.enum(memoryStores).describe("Memory store"),
     category: z.enum(memoryCategories).describe("Memory category"),
     tags: z.array(z.string()).optional().describe("Tags for the memory"),
@@ -649,6 +658,9 @@ const recallMemory = z.object({
   stale: z.literal(true).optional(),
   contradicted: z.literal(true).optional(),
   superseded: z.literal(true).optional(),
+  possiblyOutdatedBy: z.string().optional(),
+  channel: z.string().optional(),
+  passage: z.string().optional(),
   relevance: z.number().optional(),
 });
 const recallMessage = z.object({

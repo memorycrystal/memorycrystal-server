@@ -13,6 +13,9 @@ const KEEP_ALIVE_MS = 120_000;
 const DISCARD_BYTES = 100 * 1024 * 1024;
 const DISCARD_MS = 20_000;
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+const MCP_METHODS = new Set(["GET", "POST", "DELETE"]);
+/** Answers hold private memories: no cache may keep one, and no browser may read one as a page. */
+const PRIVATE = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
 /** Every backend route a client may use. Billing, sign-in, telemetry and email routes, and those that return loopback URLs, are left out. */
 const MCP_API = new Set([
@@ -66,7 +69,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
       const text = typeof body === "string" ? body : JSON.stringify(body);
       // An unread request body is not worth receiving: answer and close.
       const close = req.complete || req.method === "GET" || req.method === "HEAD" ? {} : { connection: "close" };
-      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store", "x-content-type-options": "nosniff", ...close, ...headers });
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...PRIVATE, ...close, ...headers });
       res.end(req.method === "HEAD" ? undefined : text);
     };
     // Most clients read the answer only after they sent everything, so closing early looks like a broken connection to them.
@@ -98,7 +101,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     if (!authorized(req.headers.authorization)) return send(401, { error: "Missing or wrong key. Send the header Authorization: Bearer <MEMORY_CRYSTAL_API_KEY>." }, { "www-authenticate": "Bearer" });
     const target = routeFor(path);
     if (!target) return send(404, { error: "Not found" });
-    if (!METHODS.has(req.method)) return send(405, { error: "Method not allowed" });
+    if (!(target === "bridge" ? MCP_METHODS : METHODS).has(req.method)) return send(405, { error: "Method not allowed" });
     if (!state.ready) return send(503, { error: "Memory Crystal is still starting" }, { "retry-after": "5" });
     if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes) return refuseBody();
 
@@ -115,7 +118,13 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
         answer.resume();
         return send(404, { error: `Not found: ${req.method} ${path}` });
       }
-      res.writeHead(answer.statusCode, Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))));
+      // An unexpected error carries a stack trace with paths on this server. It is in the log; the client gets none of it.
+      if (answer.statusCode === 500 && target === "site") {
+        answer.resume();
+        console.error(`[gateway] ${req.method} ${path} answered 500`);
+        return send(500, { error: "The memory service had an unexpected error. The server log has the details." });
+      }
+      res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))), ...PRIVATE });
       answer.on("error", () => res.destroy());
       answer.pipe(res);
     });

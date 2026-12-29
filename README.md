@@ -60,13 +60,14 @@ claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header 
 
 Other apps: add a remote server of type "streamable HTTP" with that address and header. Apps that accept only an address, with no way to send a header, are not supported yet.
 
-**Fewer tool definitions.** By default your app sees all 24 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Changing, replacing and forgetting memories, and deleting knowledge bases, needs the default mode.
+**Fewer tool definitions.** By default your app sees all 24 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Some work needs the default mode: changing, replacing and forgetting memories, and importing into, emptying, deleting or sharing a knowledge base.
 
 Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYSTAL_API_URL` to `https://YOUR-DOMAIN` and use the same key.
 
 ## Good to know
 
-- **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory takes about five seconds.
+- **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory is then read in short parts, so that a detail near its end is found too. That takes up to about a minute for the longest ones.
+- **Speed.** On one core, a new recall takes 0.4 to 0.7 seconds and a repeated one 0.2 to 0.5 seconds, network included. Recalls sent at the same moment share the processor: four at once take 1.4 to 2.5 seconds each on Render's 1 CPU plan. Choose two or more cores if many agents work at once.
 - **After a crash or a forced stop,** stored memories are safe. One that the model had not read yet appears in recall within about a minute of the restart.
 - **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (hidden characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
 - **Repeats are merged.** Saving the same title and text again returns the existing memory. A shorter restatement that adds nothing to an older memory is archived under it. Different facts, numbers, dates and names are kept apart.

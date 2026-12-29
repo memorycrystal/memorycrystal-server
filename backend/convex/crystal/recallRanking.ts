@@ -1,6 +1,7 @@
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
+import { readsAsUpdateOf } from "./factUpdates";
 import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
 import { scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
@@ -1122,6 +1123,9 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     const exactPhraseMatch = Boolean(candidate.exactPhraseMatch || queryMatch.exactPhraseMatch);
     const baseRelevance = vectorScore * vectorWeight + textMatchScore * lexicalWeight;
     let relevance = clamp01(baseRelevance + identifierBoost);
+    if (tuning?.allTermsRelevance !== undefined && queryMatch.allTermsMatch) {
+      relevance = Math.max(relevance, tuning.allTermsRelevance);
+    }
     const isLowContent = lowContentDistilled(candidate);
     if (isLowContent && !exactPhraseMatch) {
       relevance = Math.min(relevance, RECALL_V2_CALIBRATION.lowContentWeakMaximum);
@@ -1297,6 +1301,8 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     candidate.scoreValue = mapRecallRankScoreToClientScore(candidate.rankScore);
   }
 
+  if (!pastReference && tuning?.updateGapLimit !== undefined) preferUpdates(scored, tuning.updateGapLimit, now);
+
   // The only ordering operation in recall v2. Subsequent filters preserve it.
   scored.sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId));
 
@@ -1328,6 +1334,31 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     output.push(candidate);
   }
   return output;
+}
+
+/** How many of the best candidates are compared with each other to find updates. */
+const UPDATE_PAIR_LIMIT = 20;
+
+/**
+ * Puts a memory that reads as an update of an older one directly above it, and marks the older one. The question often
+ * repeats the older wording, so the older memory scores higher on its own. Only a close pair changes places.
+ */
+function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number): void {
+  const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
+    .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
+    .slice(0, UPDATE_PAIR_LIMIT)
+    .sort((left, right) => (left.createdAt ?? now) - (right.createdAt ?? now));
+  const textOf = (candidate: V2Scored<T>) => ({ title: candidate.title, text: candidate.topicText ?? candidate.content });
+  best.forEach((newer, position) => {
+    for (const older of best.slice(0, position)) {
+      if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "")) continue;
+      if (older.rankScore - newer.rankScore > gapLimit || !readsAsUpdateOf(textOf(newer), textOf(older))) continue;
+      older.possiblyOutdatedBy = newer.memoryId;
+      if (newer.rankScore > older.rankScore) continue;
+      newer.rankScore = older.rankScore + 0.001;
+      newer.scoreValue = mapRecallRankScoreToClientScore(newer.rankScore);
+    }
+  });
 }
 
 function includesWholeWord(text: string, phrase: string): boolean {

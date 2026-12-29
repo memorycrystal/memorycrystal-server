@@ -1,3 +1,5 @@
+import { readsAsUpdateOf } from "./factUpdates";
+import { mainVectorText } from "./memoryParts";
 import { agentLayerValidator, agentLayerRefillEnabled, inAgentLayer } from "./recallEngine/agentLayer";
 import { projectDerivationValidator, type ProjectIdentity } from "./projectIdentity";
 import { boundSnapshotMessages } from "./snapshots";
@@ -466,7 +468,11 @@ export const findRelatedExistingForWrite = internalQuery({
         rawContentWipedAt: doc.rawContentWipedAt,
       });
       const lexicalScore = scoreQueryMatch(analyzed, scored.title, scored.fullText, scored.tags).lexicalScore;
-      if (lexicalScore < RECALL_V2_CALIBRATION.strongLexicalMinimum) continue;
+      // A short update of an old fact shares few words with it: "The office door code is now 7731".
+      if (lexicalScore < RECALL_V2_CALIBRATION.strongLexicalMinimum && !readsAsUpdateOf(
+        { title: args.title, text: args.content.slice(0, RELATED_EXISTING_SEARCH_CHARS) },
+        { title: scoredTitle, text: scoredContent.slice(0, RELATED_EXISTING_SEARCH_CHARS) },
+      )) continue;
       ranked.push({
         memoryId,
         title: typeof doc.title === "string" ? doc.title : "",
@@ -2172,6 +2178,7 @@ export const semanticSearch = internalAction({
           channel: doc.channel,
           sameProject: decision.sameProject,
           vectorScore: hit.score,
+          ...(hit.passage ? { passage: hit.passage } : {}),
           textMatchScore: queryMatch.lexicalScore,
           identifierMatchScore: queryMatch.identifierScore,
           identifierMatch: queryMatch.identifierMatch,
@@ -2237,6 +2244,7 @@ export const semanticSearch = internalAction({
       confidence: doc.confidence ?? 0.7,
       strength: doc.strength ?? 0,
       ...(doc.sameProject ? { sameProject: true } : {}),
+      ...(doc.passage ? { passage: doc.passage } : {}),
       ...(includeMemoryStrength ? { memoryStrength: doc.strength } : {}),
     }));
     const report: { crossProjectDrops?: number; agentLayerDrops?: number; refillFailed?: true } = {};
@@ -5387,7 +5395,7 @@ export const embedMemory = internalAction({
     if (!memory || !content.trim()) return;
     // Provider input is the shared builder. The content hash stays on
     // getMemoryEffectiveText, which is already the trimmed effective text.
-    const providerInput = buildMemoryEmbeddingInput(memory);
+    const providerInput = mainVectorText(buildMemoryEmbeddingInput(memory));
     const expectedEffectiveTextHash = await sha256Hex(content);
 
     const storedVector = await ctx.runQuery(
@@ -5812,6 +5820,15 @@ export const updateMemory = internalMutation({
       );
     }
 
+    if (existing.archived) {
+      return {
+        success: true,
+        memoryId,
+        archived: true,
+        ...(existing.supersededByMemoryId ? { supersededByMemoryId: existing.supersededByMemoryId } : {}),
+        warnings: [`This memory is archived, so recall does not return it.${existing.supersededByMemoryId ? " Update supersededByMemoryId instead." : " Save a new memory to make this text findable."}`],
+      };
+    }
     return { success: true, memoryId };
   },
 });

@@ -157,15 +157,23 @@ export const memoriesExport = httpAction(async (ctx, request) => {
   const createdAfter = parseOptionalNumber(params.get("createdAfter") ?? params.get("since"));
   const createdBefore = parseOptionalNumber(params.get("createdBefore") ?? params.get("until"));
 
-  const result = await ctx.runQuery(internal.crystal.memoriesExport.listMemoriesForExport, {
-    userId: keyRecord.userId,
-    cursor: cursor ?? null,
-    pageSize,
-    store: storeRaw,
-    category: categoryRaw,
-    createdAfter,
-    createdBefore,
-  });
+  let result;
+  try {
+    result = await ctx.runQuery(internal.crystal.memoriesExport.listMemoriesForExport, {
+      userId: keyRecord.userId,
+      cursor: cursor ?? null,
+      pageSize,
+      store: storeRaw,
+      category: categoryRaw,
+      createdAfter,
+      createdBefore,
+    });
+  } catch (error) {
+    if (cursor && /cursor/i.test(String((error as Error)?.message))) {
+      return json({ error: "Invalid cursor. Use pagination.cursor from the previous page, or leave it out to start again." }, 400);
+    }
+    throw error;
+  }
 
   return json({
     memories: result.memories,

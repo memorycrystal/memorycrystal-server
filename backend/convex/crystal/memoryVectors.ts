@@ -4,6 +4,7 @@
  * All retained callers use this module so owner/KB checks, dimensions, model,
  * lifecycle cascades, and the physical vector table cannot drift independently.
  */
+import { logError } from "./crypto";
 import type { Doc, Id } from "../_generated/dataModel";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery } from "../_generated/server";
@@ -19,6 +20,7 @@ import {
   readLocalIndexClaim,
   resolveLocalEmbeddingProfile,
 } from "./localEmbeddings";
+import { deleteMemoryParts, mergePartHits, refreshMemoryParts, searchMemoryParts, syncMemoryPartScope } from "./memoryParts";
 
 export const MEMORY_VECTOR_DIMENSIONS = 3072;
 export const MEMORY_VECTOR_MODEL = "google/gemini-embedding-2-preview";
@@ -151,14 +153,21 @@ type RecallVectorArgs = {
   includeMemory?: boolean;
 };
 
-type RecallVectorHit = { memoryId: Id<"crystalMemories">; score: number; memory?: Record<string, any> };
+type RecallVectorHit = {
+  memoryId: Id<"crystalMemories">;
+  score: number;
+  memory?: Record<string, any>;
+  /** The part of a long memory that matched. Local Ollama profiles only (memoryParts.ts). */
+  passage?: string;
+};
 
 /**
  * Recall has no side-row identity until the independently audited cutover.
  * One vector search per call. Callers that search more than one vector must
  * run each call in its own execution to keep billing linear (each search counts
  * the full index size), even if preliminary usage accounting misbehaves, and
- * keep actions short and within time and memory limits.
+ * keep actions short and within time and memory limits. A local deployment,
+ * where a search costs nothing, also searches the parts of long memories.
  * https://linear.app/illumin8/issue/ILL-554
  */
 export async function recallMemoryIds(
@@ -175,30 +184,31 @@ export async function recallMemoryIds(
     ? memoryVectorSearchLimit(args.limit, true)
     : Math.min(Math.max(Math.trunc(args.limit), 1), 100);
   for (const observer of vectorLimitObservers) observer(appliedLimit, args.expandForFilters === true);
+  const filter = (q: any) => {
+    // Hydration below is the authority for archive and KB exclusion on
+    // both representations. A side conversation search may also name the
+    // visible channels, once their scope values are backfilled.
+    if (args.knowledgeBaseId) return q.eq("knowledgeBaseId", args.knowledgeBaseId);
+    if (!(side && args.excludeKnowledgeBase)) return q.eq("userId", args.userId);
+    return recallScopeVectorFilter(
+      q,
+      args.userId!,
+      recallScopeEqualities({
+        userId: args.userId!,
+        channel: args.channel,
+        includeArchived: args.includeArchived,
+        agentLayer: args.agentLayer,
+      }),
+    );
+  };
+  const partHits = searchMemoryParts(ctx, { ...args, filter }).catch(async (error) => {
+    console.error("[recall] part search failed, using whole memories only:", await logError(error, args.userId));
+    return [];
+  });
   const raw = await ctx.vectorSearch(
     side ? "crystalMemoryEmbeddings" : "crystalMemories",
     "by_embedding",
-    {
-      vector: args.vector,
-      limit: appliedLimit,
-      filter: (q: any) => {
-        // Hydration below is the authority for archive and KB exclusion on
-        // both representations. A side conversation search may also name the
-        // visible channels, once their scope values are backfilled.
-        if (args.knowledgeBaseId) return q.eq("knowledgeBaseId", args.knowledgeBaseId);
-        if (!(side && args.excludeKnowledgeBase)) return q.eq("userId", args.userId);
-        return recallScopeVectorFilter(
-          q,
-          args.userId!,
-          recallScopeEqualities({
-            userId: args.userId!,
-            channel: args.channel,
-            includeArchived: args.includeArchived,
-            agentLayer: args.agentLayer,
-          }),
-        );
-      },
-    },
+    { vector: args.vector, limit: appliedLimit, filter },
   );
   const hits: RecallVectorHit[] = [];
   for (let index = 0; index < raw.length; index += MEMORY_VECTOR_READ_BATCH) {
@@ -215,7 +225,7 @@ export async function recallMemoryIds(
     });
     hits.push(...part);
   }
-  return hits;
+  return mergePartHits(hits, await partHits);
 }
 
 export const hydrateRecallVectorHits = internalQuery({
@@ -485,6 +495,7 @@ export async function syncMemoryVectorRecallScope(
   const recallScope = memoryRecallScope(memory);
   if (side.recallScope === recallScope) return;
   await patchMemoryEmbedding(ctx, side._id, { recallScope });
+  await syncMemoryPartScope(ctx, memoryId, recallScope);
 }
 
 /** Deploy first; retire only after the final strict parity tripwire. */
@@ -578,6 +589,7 @@ export async function upsertMemoryVector(
     dimensions: MEMORY_VECTOR_DIMENSIONS,
     createdAt: existing?.createdAt ?? Date.now(),
   };
+  await refreshMemoryParts(ctx, memory);
   if (existing) {
     await patchMemoryEmbedding(ctx, existing._id, value);
     return existing._id;
@@ -640,5 +652,6 @@ export async function deleteMemoryVector(
   if (await ctx.db.get(memoryId))
     await ctx.db.patch(memoryId, { embedding: undefined });
   if (rows[0]) await deleteMemoryEmbedding(ctx, rows[0]._id);
+  await deleteMemoryParts(ctx, memoryId);
   return rows.length;
 }

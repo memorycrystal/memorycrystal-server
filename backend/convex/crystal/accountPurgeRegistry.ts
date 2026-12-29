@@ -228,6 +228,7 @@ const definitions = {
   ),
   // Append new tables here: in-flight purge runs persist numeric indexes into PURGE_TABLE_NAMES and DATA_TABLES.
   localQueryEmbeddingCache: single("by_user"),
+  localMemoryPartEmbeddings: single("by_user", "userId", ["userId", "conversationUserId"]),
 } satisfies Record<string, PurgeEntry>;
 
 export type PurgeTable = Extract<keyof typeof definitions, TableNames>;

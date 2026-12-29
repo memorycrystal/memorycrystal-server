@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
-import { MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
+import { ambiguousNameMessage, MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
@@ -124,7 +124,9 @@ async function callMemoryCrystalApi<T>({ method = "POST", path, apiKey, body, si
       typeof payload === "object" && payload !== null && "error" in payload
         ? String((payload as { error: unknown }).error)
         : `${response.status} ${response.statusText}`;
-    throw new Error(`Memory Crystal API error (${response.status}): ${message}`);
+    // The same answer for a wrong ID and for a memory in a channel, so that a caller cannot probe other channels.
+    const hint = message === "Memory not found" ? ". If it was saved with a channel, pass the same channel." : "";
+    throw new Error(`Memory Crystal API error (${response.status}): ${message}${hint}`);
   }
 
   return payload as T;
@@ -173,12 +175,22 @@ function describeIssues(error: z.ZodError): string {
  * Unknown arguments are ignored, not refused, so a client with an older tool list keeps working. The caller is told in a
  * second text block, because a misspelt filter would otherwise look like an unfiltered result.
  */
-function withIgnoredArguments(result: CallToolResult, args: Record<string, unknown>, known: string[]): CallToolResult {
-  const ignored = Object.keys(args).filter((key) => !known.includes(key));
+function withIgnoredArguments(result: CallToolResult, args: unknown, accepted: unknown, known: string[]): CallToolResult {
+  const ignored = droppedKeys(args, accepted);
   if (ignored.length === 0) return result;
   const names = ignored.slice(0, 10).map((key) => key.slice(0, 60)).join(", ");
   const text = `Ignored unknown arguments: ${names}. This tool accepts: ${known.join(", ") || "no arguments"}.`;
   return { ...result, content: [...result.content, { type: "text", text }] };
+}
+
+/** The paths of keys that the schema dropped, such as `chunks[0].tags`. */
+function droppedKeys(given: unknown, kept: unknown, path = ""): string[] {
+  if (!given || !kept || typeof given !== "object" || typeof kept !== "object") return [];
+  if (Array.isArray(given)) return given.flatMap((item, index) => droppedKeys(item, (kept as unknown[])[index], `${path}[${index}]`));
+  return Object.entries(given).flatMap(([key, value]) => {
+    const name = path ? `${path}.${key}` : key;
+    return Object.hasOwn(kept, key) ? droppedKeys(value, (kept as Record<string, unknown>)[key], name) : [name];
+  });
 }
 
 export function createServer(req: Request, toolMode: ToolMode = resolveToolMode()): McpServer {
@@ -633,11 +645,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
   async function resolveKnowledgeBaseId(id?: string, name?: string, visibleTo: { scope?: string; agentId?: string } = {}): Promise<string> {
     if (id) return id;
     if (!name?.trim()) throw new Error("knowledgeBaseId or knowledgeBaseName is required");
-    const result = requireLists(await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string }> }>({
+    const result = requireLists(await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string; scope?: string; isActive?: boolean }> }>({
       method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId }), apiKey,
     }), "knowledge base", "knowledgeBases");
     const matches = (result.knowledgeBases ?? []).filter(kb => kb.name.trim().toLowerCase() === name.trim().toLowerCase());
-    if (matches.length > 1) throw new Error("Ambiguous name; use knowledgeBaseId");
+    if (matches.length > 1) throw new Error(ambiguousNameMessage(matches));
     if (matches.length === 0) throw new Error("Knowledge base not found");
     return matches[0]._id;
   }
@@ -838,7 +850,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
       }
       const run = tool.handler as (args: unknown, extra: unknown) => CallToolResult | Promise<CallToolResult>;
-      return withIgnoredArguments(await run(parsed.data, extra), args, Object.keys(input.shape));
+      return withIgnoredArguments(await run(parsed.data, extra), args, parsed.data, Object.keys(input.shape));
     } catch (error) {
       return toolErrorResult(error instanceof Error ? error.message : String(error));
     }
@@ -886,7 +898,7 @@ function registerHybridTools(server: McpServer, registered: Map<string, Register
 }
 
 /**
- * Normalize a JSON-RPC tools/call request that omits the "arguments" member.
+ * Normalize a JSON-RPC tools/call request that omits the "arguments" member or sends null.
  * Tools without required arguments accept `{}` when arguments is missing.
  * JSON-RPC batch requests (arrays) are handled element-by-element.
  */
@@ -901,13 +913,34 @@ function withArguments(body: unknown): unknown {
   if (obj.method !== "tools/call") return obj;
   if (!("params" in obj) || typeof obj.params !== "object" || obj.params === null) return obj;
   const params = obj.params as Record<string, unknown>;
-  if ("arguments" in params) return obj;
+  if (params.arguments !== undefined && params.arguments !== null) return obj;
   return { ...obj, params: { ...params, arguments: {} } };
+}
+
+/** A tools/call that the SDK would refuse with raw validator JSON and the code for a server fault. */
+function malformedCall(body: unknown): { id: unknown; message: string } | null {
+  for (const item of Array.isArray(body) ? body : [body]) {
+    if (!item || typeof item !== "object" || item.method !== "tools/call" || item.id === undefined) continue;
+    const params = item.params;
+    if (!params || typeof params !== "object" || typeof params.name !== "string" || !params.name) {
+      return { id: item.id, message: "Invalid params: params.name must be the name of a tool." };
+    }
+    if (typeof params.arguments !== "object" || Array.isArray(params.arguments)) {
+      return { id: item.id, message: "Invalid params: params.arguments must be an object." };
+    }
+  }
+  return null;
 }
 
 async function handleMcpRequest(req: Request, res: express.Response) {
   if (Array.isArray(req.body) && req.body.length === 0) {
     res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The batch is empty." }, id: null });
+    return;
+  }
+  const body = normalizeMissingArguments(req.body);
+  const malformed = malformedCall(body);
+  if (malformed) {
+    res.json({ jsonrpc: "2.0", error: { code: ErrorCode.InvalidParams, message: malformed.message }, id: malformed.id });
     return;
   }
   const toolMode = resolveToolMode();
@@ -925,8 +958,7 @@ async function handleMcpRequest(req: Request, res: express.Response) {
       });
     }
     await server.connect(transport);
-    const normalizedBody = normalizeMissingArguments(req.body);
-    await transport.handleRequest(req, res, normalizedBody);
+    await transport.handleRequest(req, res, body);
   } catch (error) {
     if (!res.headersSent) {
       res.status(500).json({
