@@ -9,12 +9,15 @@ export const MAX_BODY_BYTES = 20 * 1024 * 1024; // the backend's own limit for o
 const UPSTREAM_IDLE_MS = 120_000;
 /** Hosting proxies reuse idle connections. Node closes one after 5 s by default, and a request sent at that moment is lost as a 502. */
 const KEEP_ALIVE_MS = 120_000;
+/** How much of a refused upload is still read, and for how long, so that the client gets to see the reason. */
+const DISCARD_BYTES = 100 * 1024 * 1024;
+const DISCARD_MS = 20_000;
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
 /** Every backend route a client may use. Billing, sign-in, telemetry and email routes, and those that return loopback URLs, are left out. */
 const MCP_API = new Set([
-  "asset", "asset/delete", "asset/metadata", "asset/retry", "asset/upload", "auth", "capture", "checkpoint", "edit", "edit-if-unchanged",
-  "forget", "health", "log", "memory", "memory-health", "memory-health/run", "metric", "private-memory-import", "rate-limit-check",
+  "asset", "asset/delete", "asset/metadata", "asset/retry", "asset/upload", "auth", "capture", "checkpoint", "delete-messages", "edit", "edit-if-unchanged",
+  "forget", "health", "log", "memory", "memory-health", "memory-health/run", "metric", "rate-limit-check",
   "recall", "recent-messages", "reflect", "search-messages", "session", "snapshot", "stats", "supercede", "supersede", "trace",
   "triggers", "turn", "update", "wake", "whoami",
 ].map((name) => `/api/mcp/${name}`));
@@ -66,6 +69,19 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
       res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store", "x-content-type-options": "nosniff", ...close, ...headers });
       res.end(req.method === "HEAD" ? undefined : text);
     };
+    // Most clients read the answer only after they sent everything, so closing early looks like a broken connection to them.
+    // Take the rest and drop it, up to a limit.
+    let refused = false;
+    const refuseBody = () => {
+      refused = true;
+      const answer = () => send(413, { error: `Request body is too large. The limit is ${Math.floor(maxBodyBytes / 1024 / 1024)} MB.` });
+      const timer = setTimeout(answer, DISCARD_MS);
+      let dropped = 0;
+      req.on("data", (chunk) => { if ((dropped += chunk.length) > DISCARD_BYTES) answer(); });
+      req.on("end", answer);
+      res.on("close", () => clearTimeout(timer));
+      req.resume();
+    };
     const [path] = req.url.split("?", 1);
 
     if (req.method === "GET" || req.method === "HEAD") {
@@ -84,7 +100,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     if (!target) return send(404, { error: "Not found" });
     if (!METHODS.has(req.method)) return send(405, { error: "Method not allowed" });
     if (!state.ready) return send(503, { error: "Memory Crystal is still starting" }, { "retry-after": "5" });
-    if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes) return send(413, { error: "Request body is too large" });
+    if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes) return refuseBody();
 
     const port = target === "bridge" ? ports.bridge : ports.site;
     const upstream = request({ host: "127.0.0.1", port, method: req.method, path: target === "bridge" ? `/mcp${req.url.slice(path.length)}` : req.url, headers: upstreamHeaders(req.headers, `127.0.0.1:${port}`, state.token) });
@@ -109,9 +125,9 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     let received = 0;
     req.on("data", (chunk) => {
       received += chunk.length;
-      if (received <= maxBodyBytes) return;
+      if (received <= maxBodyBytes || refused) return;
       req.unpipe(upstream);
-      send(413, { error: "Request body is too large" });
+      refuseBody();
       upstream.destroy();
     });
     req.on("error", () => upstream.destroy());

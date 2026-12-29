@@ -113,6 +113,7 @@ import type * as crystal_geminiGuardrail from "../crystal/geminiGuardrail.js";
 import type * as crystal_healthProbe from "../crystal/healthProbe.js";
 import type * as crystal_hedgedRequest from "../crystal/hedgedRequest.js";
 import type * as crystal_httpAuth from "../crystal/httpAuth.js";
+import type * as crystal_httpErrors from "../crystal/httpErrors.js";
 import type * as crystal_impersonation from "../crystal/impersonation.js";
 import type * as crystal_jobCursors from "../crystal/jobCursors.js";
 import type * as crystal_kbCounterReconcile from "../crystal/kbCounterReconcile.js";
@@ -235,6 +236,7 @@ import type * as crystal_verbatimWindowMigration from "../crystal/verbatimWindow
 import type * as crystal_wake from "../crystal/wake.js";
 import type * as crystal_writeConflicts from "../crystal/writeConflicts.js";
 import type * as crystal_writeDedupe from "../crystal/writeDedupe.js";
+import type * as crystal_writeInput from "../crystal/writeInput.js";
 import type * as email from "../email.js";
 import type * as eslint_rules_no_public_userid_arg from "../eslint_rules/no_public_userid_arg.js";
 import type * as http from "../http.js";
@@ -356,6 +358,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/healthProbe": typeof crystal_healthProbe;
   "crystal/hedgedRequest": typeof crystal_hedgedRequest;
   "crystal/httpAuth": typeof crystal_httpAuth;
+  "crystal/httpErrors": typeof crystal_httpErrors;
   "crystal/impersonation": typeof crystal_impersonation;
   "crystal/jobCursors": typeof crystal_jobCursors;
   "crystal/kbCounterReconcile": typeof crystal_kbCounterReconcile;
@@ -478,6 +481,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/wake": typeof crystal_wake;
   "crystal/writeConflicts": typeof crystal_writeConflicts;
   "crystal/writeDedupe": typeof crystal_writeDedupe;
+  "crystal/writeInput": typeof crystal_writeInput;
   email: typeof email;
   "eslint_rules/no_public_userid_arg": typeof eslint_rules_no_public_userid_arg;
   http: typeof http;

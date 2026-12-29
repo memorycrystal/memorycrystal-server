@@ -161,7 +161,8 @@ interface RememberedMemory {
   id: string;
   /** At most 3 similar memories that already exist. */
   relatedExisting?: { memoryId: string; title: string; createdAt: number }[];
-  contradictionCheck?: unknown;
+  /** Set when the same text was already saved; id is that memory. */
+  deduped?: true;
   freshnessWarning?: unknown;
 }
 /** RememberedMemory, or skipped when the backend saved nothing. */
@@ -321,7 +322,6 @@ type RecallArgs = {
   /** Filter by categories */ categories?: ("decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation")[];
   /** Filter by tags */ tags?: string[];
   /** Maximum results (min 1, max 20, default 12) */ limit?: number;
-  /** Include archived memories */ includeArchived?: boolean;
   /** Memory pool: account, agent layer plus shared overlay (layer), or agent layer alone (agent). MCP defaults to layer; without an operator policy all modes use the account pool. Relevance control, not security. */ agentPool?: "account" | "layer" | "agent";
   /** Maximum message matches (0 disables them; default 3, maximum 10) (min 0, max 10) */ messageLimit?: number;
   /** Current capture turn id; a matching user message within the own-prompt suppression window is excluded */ turnId?: string;
@@ -367,7 +367,7 @@ type RememberArgs = {
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
-  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
+  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
   remember(args: RememberArgs): Promise<RememberResult>;
 }
 type ResearchCreateCollectionArgs = {

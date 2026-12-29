@@ -14,8 +14,8 @@
 //
 // Merge semantics mirror ltmHygiene cleanup: the OLDER row is canonical, the
 // new row is archived with supersededByMemoryId provenance (reversible), tags
-// and strength fold into the canonical. A new row that adds a number, date, name
-// or negation the canonical lacks is a different fact and is never merged. Every eligible semantic check records
+// and strength fold into the canonical. A new row that says anything the
+// canonical does not (see distinctFacts.ts) is a different fact and is never merged. Every eligible semantic check records
 // a hit or miss; extraction-originated rows carry the extraction run identity.
 
 import { v } from "convex/values";

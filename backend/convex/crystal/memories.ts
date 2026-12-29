@@ -235,6 +235,8 @@ async function findExactDuplicateMemory(
   const hashed = await findSameStampExactDuplicate(ctx, {
     userId: args.userId,
     contentHash: args.contentHash,
+    title: args.title,
+    content: args.content,
     channel: args.channel,
     stampKey: args.stampKey,
   });
@@ -665,6 +667,8 @@ export const updateMemory = mutation({
     const existing = await ctx.db.get(args.memoryId);
     if (!existing || existing.userId !== stableUserId(identity.subject)) return null;
 
+    if (args.title !== undefined && !args.title.trim()) throw new Error("title must not be empty");
+    if (args.content !== undefined && !args.content.trim()) throw new Error("content must not be empty");
     if (args.title !== undefined) {
       const scanResult = scanMemoryContent(args.title);
       if (!scanResult.allowed) {
@@ -715,6 +719,13 @@ export const updateMemory = mutation({
     if (args.actionTriggers !== undefined) patch.actionTriggers = normalizeActionTriggers(args.actionTriggers);
     if (args.promotedFrom !== undefined) patch.promotedFrom = args.promotedFrom;
     if (args.checkpointId !== undefined) patch.checkpointId = args.checkpointId;
+    if (contentChanged || args.store !== undefined || args.category !== undefined) {
+      patch.contentHash = await sha256Hex(buildMemoryHashInput({
+        store: nextStore,
+        category: args.category ?? existing.category,
+        content: args.content ?? existing.content,
+      }));
+    }
     if (refreshDerived) {
       patch.salienceScore = undefined;
       await deleteMemoryVector(ctx, args.memoryId);

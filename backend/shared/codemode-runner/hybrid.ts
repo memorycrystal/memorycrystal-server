@@ -68,6 +68,20 @@ export function hybridToolDefinitions(): Tool[] {
   }));
 }
 
+const SUPERSEDE_ADVICE = "Use crystal_supersede to replace a stale memory instead of saving a duplicate.";
+
+/** A classic tool's description as a hybrid server shows it: tools it does not list are named by their execute method. */
+export function hybridDescription(name: string): string {
+  return MCP_TOOLS[name].description
+    .replace(SUPERSEDE_ADVICE, "Correcting or replacing a saved memory needs the classic tool mode.")
+    .replace(/\bcrystal_([a-z_]+)\b/g, (tool, rest: string) =>
+      HYBRID_CLASSIC_TOOLS.includes(tool) ? tool : `crystal.${rest.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())} (through execute)`);
+}
+
+/** Words that ask for a method execute never offers. */
+const CHANGES_EXISTING = /\b(?:update|edit|correct|supersede|replace|forget|delete|remove|archive|empty|import)/i;
+const CLASSIC_ONLY_NOTE = "// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+
 // The execute host call in progress: its abort signal and the tool whose routes it may request.
 const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; tool: string }>();
 
@@ -211,7 +225,8 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
       const parsed = searchInput.safeParse(args ?? {});
       if (!parsed.success) return toolError(`Invalid search arguments: ${describeIssues(parsed.error)}`);
       const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
-      return { content: [{ type: "text", text: formatCatalogueSearch(result) }] };
+      const note = result.mode === "keyword" && CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " ")) ? `\n${CLASSIC_ONLY_NOTE}` : "";
+      return { content: [{ type: "text", text: formatCatalogueSearch(result) + note }] };
     },
 
     async execute(args: unknown, signal?: AbortSignal): Promise<CallToolResult> {

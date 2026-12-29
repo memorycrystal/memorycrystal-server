@@ -18,6 +18,7 @@ import {
   mcpRecentMessages,
   mcpRecall,
   mcpSearchMessages,
+  mcpDeleteMessages,
   mcpDescribeSession,
   mcpEdit,
   mcpEditIfUnchanged,
@@ -158,6 +159,7 @@ route({
   handler: mcpDescribeSession,
 });
 route({ path: "/api/mcp/checkpoint", method: "POST", handler: mcpCheckpoint });
+route({ path: "/api/mcp/delete-messages", method: "POST", handler: mcpDeleteMessages });
 route({ path: "/api/mcp/wake", method: "GET", handler: mcpWakeGet });
 route({ path: "/api/mcp/wake", method: "POST", handler: mcpWakePost });
 route({ path: "/api/mcp/log", method: "POST", handler: mcpLog });

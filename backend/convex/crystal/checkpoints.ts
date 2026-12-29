@@ -283,6 +283,18 @@ export const deleteCheckpoint = mutation({
   },
 });
 
+/** False when the checkpoint does not exist or belongs to someone else. */
+export const deleteCheckpointForUserInternal = internalMutation({
+  args: { userId: v.string(), checkpointId: v.string() },
+  handler: async (ctx, { userId, checkpointId }) => {
+    const id = ctx.db.normalizeId("crystalCheckpoints", checkpointId);
+    const checkpoint = id && await ctx.db.get(id);
+    if (!checkpoint || checkpoint.userId !== userId) return false;
+    await ctx.db.delete(checkpoint._id);
+    return true;
+  },
+});
+
 export const listCheckpointsForUserInternal = internalQuery({
   args: {
     userId: v.string(),

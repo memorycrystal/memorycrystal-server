@@ -1,7 +1,7 @@
 import { agentLayerValidator, agentLayerRefillEnabled, inAgentLayer } from "./recallEngine/agentLayer";
 import { projectDerivationValidator, type ProjectIdentity } from "./projectIdentity";
 import { boundSnapshotMessages } from "./snapshots";
-import { agentStampKey, normalizeAgentStamp as normalizeAgentIdForMetadata, preservedMetadataOrThrow, AGENT_STAMP_METADATA_ERROR } from "./agentStamp";
+import { agentStampKey, normalizeAgentStamp as normalizeAgentIdForMetadata, preservedMetadataOrThrow } from "./agentStamp";
 import { findSameStampExactDuplicate } from "./exactDuplicate";
 import { createMessagePagePorts } from "./recallEngine/messageQueries";
 import { createEmbedPort } from "./recallEngine/embedPort";
@@ -55,6 +55,16 @@ import {
 import { assertApiKeyScopeMutationAllowed } from "./apiKeyRotationGuards";
 import { logError, sha256Hex } from "./crypto";
 import { scanMemoryContent } from "./contentScanner";
+import { errorResponse, readJsonObject } from "./httpErrors";
+import {
+  CATEGORY_VALUES,
+  STORE_VALUES,
+  memoryTextError,
+  tagList,
+  unknownKindErrors,
+  type MemoryCategory,
+  type MemoryStore,
+} from "./writeInput";
 import { buildMemoryHashInput, normalizeMemoryContentForHash } from "./contentHash";
 import { checkAndMergeNearDuplicate } from "./writeDedupe";
 import {
@@ -69,7 +79,8 @@ import {
   normalizeChannel,
   normalizeProjectContext,
   normalizeRepoSlug,
-  parseFlexibleTimeMs,
+  requestQuery,
+  requestTimeWindow,
 } from "./recallEngine/httpFields";
 import {
   collectFilteredMemoryTextHits,
@@ -97,7 +108,8 @@ import {
   embedText,
   embedTextDetailed,
 } from "./embeddings";
-import { scheduleMemoryEmbedding } from "./embedRetry";
+import { lastUsedAtIsFresh } from "./apiKeys";
+import { besideEmbedding, scheduleMemoryEmbedding } from "./embedRetry";
 import {
   createProxyReadDescriptor,
   resolveAssetStorageConfig,
@@ -159,23 +171,6 @@ const memoryCategory = v.union(
   v.literal("conversation"),
 );
 
-type MemoryStore =
-  | "sensory"
-  | "episodic"
-  | "semantic"
-  | "procedural"
-  | "prospective";
-type MemoryCategory =
-  | "decision"
-  | "lesson"
-  | "person"
-  | "rule"
-  | "event"
-  | "fact"
-  | "goal"
-  | "skill"
-  | "workflow"
-  | "conversation";
 type AssetKind = "image" | "audio" | "video" | "pdf" | "text";
 type SensoryCaptureMode =
   | "raw_import"
@@ -184,29 +179,10 @@ type SensoryCaptureMode =
 
 const DEFAULT_STORE: MemoryStore = "episodic";
 const DEFAULT_CATEGORY: MemoryCategory = "conversation";
-const STORE_VALUES: MemoryStore[] = [
-  "sensory",
-  "episodic",
-  "semantic",
-  "procedural",
-  "prospective",
-];
 const SENSORY_CAPTURE_MODES: SensoryCaptureMode[] = [
   "raw_import",
   "external_observation",
   "special_capture",
-];
-const CATEGORY_VALUES: MemoryCategory[] = [
-  "decision",
-  "lesson",
-  "person",
-  "rule",
-  "event",
-  "fact",
-  "goal",
-  "skill",
-  "workflow",
-  "conversation",
 ];
 const ASSET_KIND_VALUES: AssetKind[] = [
   "image",
@@ -577,14 +553,6 @@ function extractBearerToken(request: Request): string | null {
   const [scheme, token] = auth.split(" ");
   if (scheme?.toLowerCase() !== "bearer" || !token) return null;
   return token.trim();
-}
-
-async function parseBody(request: Request): Promise<any> {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
 }
 
 function parseToolNames(body: any, request?: Request): string[] {
@@ -1579,6 +1547,8 @@ export const captureMemory = internalMutation({
     const duplicate = await findSameStampExactDuplicate(ctx, {
       userId: args.userId,
       contentHash,
+      title: args.title,
+      content: args.content,
       channel: args.channel,
       stampKey: agentStampKey(args.metadata),
     });
@@ -2471,7 +2441,9 @@ async function requireAuth(
   if (keyRecord.expiresAt && keyRecord.expiresAt < Date.now()) return null;
   if (!isOrdinaryApiKeyRecord(keyRecord)) return null;
   // Bookkeeping, not authorization: authentication does not wait for it.
-  await enqueueBookkeeping(ctx, internal.crystal.apiKeys.touchLastUsedAt, { keyHash, usedAt: Date.now() });
+  if (!lastUsedAtIsFresh(keyRecord.lastUsedAt)) {
+    await enqueueBookkeeping(ctx, internal.crystal.apiKeys.touchLastUsedAt, { keyHash, usedAt: Date.now() });
+  }
   return { userId: keyRecord.userId, key: keyRecord, keyHash };
 }
 
@@ -2532,35 +2504,17 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
 
-  const body = await parseBody(request);
-  if (!body?.title || !body?.content)
-    return json({ error: "title and content are required" }, 400);
-
-  const MAX_CONTENT_LENGTH = 50_000; // 50KB
-  const MAX_TITLE_LENGTH = 500;
-
-  if (body.title.length > MAX_TITLE_LENGTH) {
-    return json(
-      {
-        error: `title exceeds maximum length of ${MAX_TITLE_LENGTH} characters`,
-      },
-      400,
-    );
-  }
-  if (body.content.length > MAX_CONTENT_LENGTH) {
-    return json(
-      {
-        error: `content exceeds maximum length of ${MAX_CONTENT_LENGTH} characters`,
-      },
-      400,
-    );
-  }
+  const body = await readJsonObject(request);
+  const textError = memoryTextError(body);
+  if (textError) return json({ error: textError }, 400);
 
   const store = normalizeStore(body.store);
   const category = normalizeCategory(body.category);
+  // Older clients send stores and categories of their own, so the memory is kept and the answer says what became of them.
+  const warnings = unknownKindErrors(body).map((error) => `${error}; saved with store ${store}, category ${category}`);
   const sensoryCaptureModeRaw = body.sensoryCaptureMode;
   const sensoryCaptureMode = normalizeSensoryCaptureMode(sensoryCaptureModeRaw);
-  const rawTags = Array.isArray(body.tags) ? body.tags.map(String) : [];
+  const rawTags = tagList(body.tags) ?? [];
   const captureAgentId = normalizeAgentIdForMetadata(body.agentId);
   const { projectId, repoSlug } = await normalizeProjectContext(body.projectId, body.repoSlug);
   const metadata = metadataWithProjectContext(body.metadata, { agentId: captureAgentId, projectId, repoSlug });
@@ -2642,11 +2596,7 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
       sourceSnapshotId: body.sourceSnapshotId,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Capture failed";
-    if (message.startsWith("Memory blocked:")) {
-      return json({ error: message }, 400);
-    }
-    throw error;
+    return errorResponse(error);
   }
 
   if (result?.error) {
@@ -2685,7 +2635,7 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
   return json(
     withFreshnessWarning(
       withContradictionCheck(
-        { ok: true, id: result.id, relatedExisting },
+        { ok: true, id: result.id, ...(result.deduped ? { deduped: true } : {}), relatedExisting, ...(warnings.length > 0 ? { warnings } : {}) },
         contradictionCheck,
       ),
       result.freshnessWarning,
@@ -2700,10 +2650,11 @@ function buildMcpRecallPorts(
 ): RecallPorts {
   const userId = auth.userId;
   const recallReceipts = new Map<string, any>();
+  const fresh = besideEmbedding(ctx, userId, createEmbedPort(ctx, userId));
   return {
     userId,
     benchmarkRecall: isBenchmarkApiKey(auth.key),
-    embed: createEmbedPort(ctx, userId),
+    embed: fresh.embed,
     rerank: createRerankPort(ctx, userId, isBenchmarkApiKey(auth.key)),
     getAgentRecallPolicy: (args) => ctx.runQuery(internal.crystal.agentRecallPolicies.getAgentRecallPolicy, args),
     getIdentity: () => ctx.runQuery(internal.crystal.mcp.getAccountIdentity, { userId }),
@@ -2747,7 +2698,7 @@ function buildMcpRecallPorts(
         agentId: args.agentId,
         channel: args.channel,
       }),
-    vectorSearch: (args) =>
+    vectorSearch: (args) => fresh.ready().then(() =>
       ctx.runAction(internal.crystal.mcp.semanticSearch, {
         userId: args.userId,
         queryEmbedding: args.queryEmbedding,
@@ -2763,13 +2714,11 @@ function buildMcpRecallPorts(
         ...(args.agentLayer ? { agentLayer: args.agentLayer } : {}),
         ...(args.requestProjectId ? { requestProjectId: args.requestProjectId } : {}),
         ...(args.repoSlug ? { repoSlug: args.repoSlug } : {}),
-      }),
+      })),
     searchAssets: async (args) => {
       try {
         const assetContexts = await ctx.runQuery(internal.crystal.assets.searchRecallableAssets, {
-          userId: args.userId,
-          query: args.query,
-          channel: args.channel,
+          userId: args.userId, query: args.query, channel: args.channel,
           knowledgeBaseIds: args.knowledgeBaseIds,
           peerScope: args.peerScope,
           limit: args.limit,
@@ -2805,7 +2754,7 @@ export const mcpRecall = mcpHttpAction(async (ctx, request) => {
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash, auth.userId);
   if (rateLimitResponse) return rateLimitResponse;
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   await auditLog(ctx, auth.userId, auth.keyHash, "recall", { scope: "memory" });
   const timer = createRecallStageTimer();
   timer.add("auth", Date.now() - startedAt);
@@ -3088,7 +3037,7 @@ export const mcpGetTriggers = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const tools = parseToolNames(body, request);
   if (tools.length === 0) return json({ memories: [] });
   const channel = normalizeChannel(body?.channel);
@@ -3145,8 +3094,8 @@ export const mcpSearchMessages = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash, auth.userId);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
-  const query = String(body?.query ?? "").trim();
+  const body = await readJsonObject(request);
+  const query = requestQuery(body);
   const requestedLimit = Number(body?.limit ?? 10);
   const limit = Number.isFinite(requestedLimit)
     ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 100)
@@ -3155,16 +3104,9 @@ export const mcpSearchMessages = mcpHttpAction(async (ctx, request) => {
   const sessionKey = normalizeChannel(body?.sessionKey);
   // Time window: accept epoch-ms (number/string) OR ISO date strings, under
   // several aliases, so "what did X say last month about Y" can bound the search.
-  const sinceMs = parseFlexibleTimeMs(
-    body?.fromMs ?? body?.sinceMs ?? body?.from ?? body?.after ?? body?.since ?? body?.startDate,
-  );
-  const beforeMs = parseFlexibleTimeMs(
-    body?.toMs ?? body?.beforeMs ?? body?.to ?? body?.before ?? body?.until ?? body?.endDate,
-  );
+  const { sinceMs, beforeMs } = requestTimeWindow(body);
   const offsetRaw = Number(body?.offset ?? 0);
   const offset = Number.isFinite(offsetRaw) ? Math.min(Math.max(Math.trunc(offsetRaw), 0), 10000) : 0;
-
-  if (!query) return json({ error: "query is required" }, 400);
 
   await auditLog(ctx, auth.userId, auth.keyHash, "search_messages", { channel, sessionKey });
 
@@ -3266,19 +3208,14 @@ export const mcpRecentMessages = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const requestedLimit = Number(body?.limit ?? 20);
   const limit = Number.isFinite(requestedLimit)
     ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 100)
     : 20;
   const channel = normalizeChannel(body?.channel);
   const sessionKey = normalizeChannel(body?.sessionKey);
-  const sinceMs = parseFlexibleTimeMs(
-    body?.fromMs ?? body?.sinceMs ?? body?.from ?? body?.after ?? body?.since ?? body?.startDate,
-  );
-  const beforeMs = parseFlexibleTimeMs(
-    body?.toMs ?? body?.beforeMs ?? body?.to ?? body?.before ?? body?.until ?? body?.endDate,
-  );
+  const { sinceMs, beforeMs } = requestTimeWindow(body);
   const order = body?.order === "newest" ? "newest" : "chronological";
 
   await auditLog(ctx, auth.userId, auth.keyHash, "recent_messages", {
@@ -3338,6 +3275,44 @@ export const mcpRecentMessages = mcpHttpAction(async (ctx, request) => {
   });
 });
 
+/** Permanently removes stored chat messages: named ones, or a whole session. Memories already made from them stay. */
+export const mcpDeleteMessages = mcpHttpAction(async (ctx, request) => {
+  const auth = await requireAuth(ctx, request);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+
+  const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
+  if (rateLimitResponse) return rateLimitResponse;
+
+  const body = await readJsonObject(request);
+  const sessionKey = normalizeChannel(body?.sessionKey);
+  const messageIds: unknown = body?.messageIds;
+  if ((messageIds === undefined) === (sessionKey === undefined))
+    return json({ error: "Send either messageIds or sessionKey" }, 400);
+  if (messageIds !== undefined) {
+    const valid = Array.isArray(messageIds) && messageIds.length > 0 && messageIds.length <= 100
+      && messageIds.every((id) => typeof id === "string" && id.trim());
+    if (!valid) return json({ error: "messageIds must be a list of 1 to 100 message ids" }, 400);
+  }
+
+  await auditLog(ctx, auth.userId, auth.keyHash, "delete_messages", {
+    sessionKey,
+    count: Array.isArray(messageIds) ? messageIds.length : undefined,
+  });
+
+  let deleted = 0;
+  let more = true;
+  while (more) {
+    const batch: { deleted: number; more: boolean } = await ctx.runMutation(
+      internal.crystal.messages.deleteMessagesForUserInternal,
+      { userId: auth.userId, messageIds: messageIds as string[] | undefined, sessionKey },
+    );
+    deleted += batch.deleted;
+    more = batch.more;
+  }
+  if (deleted === 0) return json({ error: "No matching messages" }, 404);
+  return json({ ok: true, deleted });
+});
+
 export const mcpDescribeSession = mcpHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
@@ -3345,7 +3320,7 @@ export const mcpDescribeSession = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const sessionKey = normalizeChannel(body?.sessionKey);
   const sinceMs = Number.isFinite(Number(body?.sinceMs))
     ? Number(body.sinceMs)
@@ -3417,7 +3392,7 @@ export const mcpCheckpoint = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const mode = String(body?.mode ?? "create")
     .trim()
     .toLowerCase();
@@ -3454,8 +3429,19 @@ export const mcpCheckpoint = mcpHttpAction(async (ctx, request) => {
     });
   }
 
+  if (mode === "delete") {
+    const checkpointId = normalizeChannel(body?.checkpointId);
+    if (!checkpointId) return json({ error: "checkpointId is required" }, 400);
+    await auditLog(ctx, auth.userId, auth.keyHash, "checkpoint_delete", { checkpointId });
+    const deleted = await ctx.runMutation(
+      internal.crystal.checkpoints.deleteCheckpointForUserInternal,
+      { userId: auth.userId, checkpointId },
+    );
+    return deleted ? json({ ok: true, deleted: true, checkpointId }) : json({ error: "Checkpoint not found" }, 404);
+  }
+
   if (mode !== "create")
-    return json({ error: "mode must be create or list" }, 400);
+    return json({ error: "mode must be create, list or delete" }, 400);
 
   await auditLog(ctx, auth.userId, auth.keyHash, "checkpoint", {
     channel,
@@ -3486,9 +3472,8 @@ export const mcpCheckpoint = mcpHttpAction(async (ctx, request) => {
 
     return json({ ok: true, id: result.id, ...result });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const status = message.includes("Checkpoint allowance reached") ? 403 : 400;
-    return json({ error: message }, status);
+    const allowance = /Checkpoint allowance reached[^\n]*/.exec(error instanceof Error ? error.message : String(error));
+    return allowance ? json({ error: allowance[0] }, 403) : errorResponse(error);
   }
 });
 
@@ -3499,7 +3484,7 @@ export const mcpSnapshot = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const sessionKey = String(body?.sessionKey ?? "").trim();
   const channel = String(body?.channel ?? "").trim();
   const reason = String(body?.reason ?? "manual").trim();
@@ -3592,7 +3577,7 @@ export const mcpGetMemory = mcpHttpAction(async (ctx, request) => {
 
   await auditLog(ctx, auth.userId, auth.keyHash, "memory_get");
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const memoryId = String(body?.memoryId ?? "").trim();
   const requestChannel = normalizeChannel(body?.channel);
   const requestAgentId = typeof body?.agentId === "string" ? body.agentId.trim() : undefined;
@@ -3654,13 +3639,15 @@ async function handleMcpUpdate(
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const memoryId = String(body?.memoryId ?? "").trim();
   // Visibility scope: `scopeChannel` when present, else `channel` (ILL-319).
   // `channel` itself remains the stored-channel write below.
   const requestChannel = resolveWriteRouteScopeChannel(body);
   const requestAgentId = typeof body?.agentId === "string" ? body.agentId.trim() : undefined;
   if (!memoryId) return json({ error: "memoryId is required" }, 400);
+  const inputError = memoryTextError(body, { partial: true }) ?? unknownKindErrors(body)[0];
+  if (inputError) return json({ error: inputError }, 400);
   // ILL-1636: the conditional route writes only while the stored title and
   // content still equal `expected`, compared inside the update mutation.
   const expected = ifUnchanged && typeof body?.expected?.title === "string" && typeof body?.expected?.content === "string"
@@ -3692,7 +3679,7 @@ async function handleMcpUpdate(
         "metadata",
         typeof body?.metadata === "string" ? body.metadata : undefined,
       ],
-      ["tags", Array.isArray(body?.tags) ? body.tags.map(String) : undefined],
+      ["tags", tagList(body?.tags)],
       [
         "store",
         body?.store !== undefined ? normalizeStore(body.store) : undefined,
@@ -3748,11 +3735,7 @@ async function handleMcpUpdate(
       ...(expected ? { expected } : {}),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Update failed";
-    if (message.startsWith("Memory blocked:") || message.includes(AGENT_STAMP_METADATA_ERROR)) {
-      return json({ error: message.includes(AGENT_STAMP_METADATA_ERROR) ? AGENT_STAMP_METADATA_ERROR : message }, 400);
-    }
-    throw error;
+    return errorResponse(error);
   }
 
   if (ifUnchanged && result?.success === false && result.error === "conflict") {
@@ -3802,11 +3785,12 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const oldMemoryId = String(body?.oldMemoryId ?? body?.memoryId ?? "").trim();
   if (!oldMemoryId) return json({ error: "oldMemoryId is required" }, 400);
-  if (!body?.title || !body?.content)
-    return json({ error: "title and content are required" }, 400);
+  const inputError = memoryTextError(body) ?? unknownKindErrors(body)[0];
+  if (inputError) return json({ error: inputError }, 400);
+  const tags = tagList(body.tags);
   // Visibility scope: `scopeChannel` when present, else `channel` (ILL-319).
   // `channel` itself is the successor's stored channel (default: the old
   // memory's channel) below.
@@ -3837,7 +3821,7 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
         title: String(body.title),
         content: String(body.content),
         ...(typeof body.metadata === "string" ? { metadata: body.metadata } : {}),
-        ...(Array.isArray(body.tags) ? { tags: body.tags.map(String) } : {}),
+        ...(tags ? { tags } : {}),
         ...(Array.isArray(body.actionTriggers) ? { actionTriggers: body.actionTriggers.map(String) } : {}),
       },
       oldMemory,
@@ -3859,9 +3843,7 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
       content: String(body.content),
       store: normalizeStore(body.store ?? oldMemory.store),
       category: normalizeCategory(body.category ?? oldMemory.category),
-      tags: Array.isArray(body.tags)
-        ? body.tags.map(String)
-        : (oldMemory.tags ?? []),
+      tags: tags ?? oldMemory.tags ?? [],
       metadata: typeof body.metadata === "string" ? body.metadata : oldMemory.metadata,
       confidence: optionalFiniteNumber(body.confidence),
       strength: optionalFiniteNumber(body.strength),
@@ -3875,15 +3857,17 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
       reason: typeof body.reason === "string" ? body.reason : undefined,
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Supersede failed";
-    if (message.startsWith("Memory blocked:") || message.includes(AGENT_STAMP_METADATA_ERROR)) {
-      return json({ error: message.includes(AGENT_STAMP_METADATA_ERROR) ? AGENT_STAMP_METADATA_ERROR : message }, 400);
-    }
-    throw error;
+    return errorResponse(error);
   }
 
+  if (!result.success && result.error === "already_superseded") {
+    return json({
+      error: `Memory was already superseded. Supersede the current one instead: ${result.currentMemoryId}`,
+      currentMemoryId: result.currentMemoryId,
+    }, 409);
+  }
   if (!result.success)
-    return json({ error: result.error ?? "Memory not found" }, 404);
+    return json({ error: "Memory not found" }, 404);
   const contradictionCheck = await detectMcpWriteContradiction(ctx, {
     userId: auth.userId,
     memoryId: result.newMemoryId,
@@ -4275,7 +4259,7 @@ export const mcpLog = mcpHttpAction(async (ctx, request) => {
 
   await auditLog(ctx, auth.userId, auth.keyHash, "log");
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const role =
     body?.role === "user"
       ? "user"
@@ -4376,7 +4360,7 @@ export const mcpTurn = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const sessionKey = normalizeTurnString(body?.sessionKey);
   const channel = normalizeTurnString(body?.channel);
   const userMessage = normalizeTurnString(body?.userMessage);
@@ -4478,7 +4462,7 @@ export const mcpMetric = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const kind = String(body?.kind ?? "").trim();
   if (!kind) return json({ error: "kind is required" }, 400);
   if (!TELEMETRY_KIND_PATTERN.test(kind))
@@ -4774,7 +4758,7 @@ export const mcpAssetMetadata = mcpHttpAction(async (ctx, request) => {
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const assetId = body?.assetId;
   if (typeof assetId !== "string")
     return json({ error: "assetId is required" }, 400);
@@ -4798,7 +4782,7 @@ export const mcpAssetReadUrl = mcpHttpAction(async (ctx, request) => {
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const assetId = body?.assetId;
   const channel = normalizeChannel(body?.channel);
   const knowledgeBaseIds = optionalStringArray(body?.knowledgeBaseIds);
@@ -4859,7 +4843,7 @@ export const mcpAssetDelete = mcpHttpAction(async (ctx, request) => {
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const assetId = body?.assetId;
   if (typeof assetId !== "string")
     return json({ error: "assetId is required" }, 400);
@@ -4884,7 +4868,7 @@ export const mcpAssetRetry = mcpHttpAction(async (ctx, request) => {
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const assetId = body?.assetId;
   if (typeof assetId !== "string")
     return json({ error: "assetId is required" }, 400);
@@ -5098,7 +5082,7 @@ export const mcpHealth = mcpHttpAction(async (ctx, request) => {
     );
   }
   // ILL-1176: opt-in deep mode. The default response above keeps its shape and cost.
-  if (!wantsDeepHealth(request.url, request.method === "POST" ? await parseBody(request) : undefined)) return json(body);
+  if (!wantsDeepHealth(request.url, request.method === "POST" ? await readJsonObject(request) : undefined)) return json(body);
   const deepLimit = await ctx.runMutation(internal.crystal.mcp.checkDeepHealthRateLimit, { key: `health-deep:${auth.keyHash}` });
   if (!deepLimit.allowed) {
     return new Response(JSON.stringify({ error: "Rate limit exceeded." }), {
@@ -5179,7 +5163,7 @@ export const mcpReflect = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const sessionKey = typeof body?.sessionKey === "string" && body.sessionKey.trim() ? body.sessionKey.trim() : undefined;
 
   if (process.env.CRYSTAL_LOCAL_LLM_STUB === "1") {
@@ -5252,7 +5236,7 @@ export const mcpTrace = mcpHttpAction(async (ctx, request) => {
 
   await auditLog(ctx, auth.userId, auth.keyHash, "memory_trace");
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const memoryId = String(body?.memoryId ?? "").trim();
   const requestChannel = normalizeChannel(body?.channel);
   const requestAgentId = typeof body?.agentId === "string" ? body.agentId.trim() : undefined;
@@ -5357,7 +5341,7 @@ export const mcpAuth = mcpHttpAction(async (ctx, request) => {
   let auth = await requireAuth(ctx, request);
 
   if (!auth) {
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
     const keyFromBody = body?.key ? String(body.key) : null;
     if (keyFromBody) {
       const cloned = new Request(request.url, {
@@ -5762,7 +5746,7 @@ export const updateMemory = internalMutation({
       return { success: false as const, error: "conflict" as const, memoryId };
     }
 
-    if (updates.content) {
+    if (updates.content !== undefined) {
       const scanResult = scanMemoryContent(updates.content);
       if (!scanResult.allowed) {
         throw new Error(
@@ -5770,7 +5754,7 @@ export const updateMemory = internalMutation({
         );
       }
     }
-    if (updates.title) {
+    if (updates.title !== undefined) {
       const scanResult = scanMemoryContent(updates.title);
       if (!scanResult.allowed) {
         throw new Error(
@@ -5811,6 +5795,13 @@ export const updateMemory = internalMutation({
       patch.channel = updates.channel.trim() || undefined;
     if (updates.actionTriggers !== undefined) {
       patch.actionTriggers = normalizeActionTriggers(updates.actionTriggers);
+    }
+    if (contentChanged || updates.store !== undefined || updates.category !== undefined) {
+      patch.contentHash = await sha256Hex(buildMemoryHashInput({
+        store: updates.store ?? existing.store,
+        category: updates.category ?? existing.category,
+        content: updates.content ?? existing.content,
+      }));
     }
     if (refreshDerived) {
       patch.salienceScore = undefined;
@@ -5932,6 +5923,18 @@ export const supersedeMemory = internalMutation({
     if (!oldMemory || oldMemory.userId !== args.userId) {
       return { success: false as const, error: "not_found" as const };
     }
+    // A second successor would fork the history, so point the caller at the current one.
+    if (oldMemory.supersededByMemoryId) {
+      let current = oldMemory;
+      for (let hop = 0; hop < 50 && current.supersededByMemoryId; hop++) {
+        const next = await ctx.db.get(current.supersededByMemoryId);
+        if (!next || next.userId !== args.userId) break;
+        current = next;
+      }
+      if (current._id !== oldMemory._id && !current.archived) {
+        return { success: false as const, error: "already_superseded" as const, currentMemoryId: current._id };
+      }
+    }
 
     const titleScan = scanMemoryContent(args.title);
     if (!titleScan.allowed)
@@ -5950,13 +5953,16 @@ export const supersedeMemory = internalMutation({
       ? oldMemory.metadata
       : preservedMetadataOrThrow(oldMemory.metadata, args.metadata);
     const now = Date.now();
+    const tags = (args.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
     const successorId = await ctx.db.insert("crystalMemories", {
       userId: args.userId,
       title: args.title,
       content: args.content,
+      contentHash: await sha256Hex(buildMemoryHashInput(args)),
       store: args.store,
       category: args.category,
-      tags: (args.tags ?? []).map((tag) => tag.trim()).filter(Boolean),
+      tags,
+      ...(tags.some((tag) => tag.toLowerCase() === "core") ? { coreTier: true } : {}),
       actionTriggers: normalizeActionTriggers(args.actionTriggers),
       metadata: successorMetadata,
       channel: args.channel?.trim() || oldMemory.channel,
@@ -6315,7 +6321,7 @@ export const mcpForget = mcpHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const memoryId = String(body?.memoryId ?? "").trim();
   const requestChannel = normalizeChannel(body?.channel);
   const requestAgentId = typeof body?.agentId === "string" ? body.agentId.trim() : undefined;

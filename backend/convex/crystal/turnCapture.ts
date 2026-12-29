@@ -36,6 +36,7 @@
 // crystal/mcp:writeAuditLog, crystal/apiKeys:touchLastUsedAt) so this route
 // enforces the same contract as the other /api/mcp routes.
 
+import { readJsonObject } from "./httpErrors";
 import { conflictRetryingHttpAction } from "./writeConflicts";
 import { internalMutation, internalQuery } from "../_generated/server";
 import type { ActionCtx } from "../_generated/server";
@@ -58,14 +59,6 @@ function extractBearerToken(request: Request): string | null {
   const [scheme, token] = auth.split(" ");
   if (scheme?.toLowerCase() !== "bearer" || !token) return null;
   return token.trim();
-}
-
-async function parseBody(request: Request): Promise<any> {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
 }
 
 async function requireAuth(
@@ -264,7 +257,7 @@ export const turnCapture = conflictRetryingHttpAction(async (ctx, request) => {
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const sessionKey = normalizeString(body?.sessionKey);
   const channel = normalizeString(body?.channel);
   const turnId = normalizeString(body?.turnId);

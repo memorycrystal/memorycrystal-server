@@ -2,6 +2,7 @@
 // Convex's own retries. Nothing of it was stored, so an action may run it again.
 
 import { httpAction, type ActionCtx } from "../_generated/server";
+import { errorResponse } from "./httpErrors";
 
 const ATTEMPTS = 8;
 const BASE_DELAY_MS = 40;
@@ -36,7 +37,13 @@ export function withWriteConflictRetries<Ctx extends { runMutation: (...args: an
   });
 }
 
-/** An HTTP action whose mutations survive writes that arrive at the same time. */
+/** An HTTP action whose mutations survive writes that arrive at the same time, and whose errors stay readable. */
 export function conflictRetryingHttpAction(handler: (ctx: ActionCtx, request: Request) => Promise<Response>) {
-  return httpAction((ctx, request) => handler(withWriteConflictRetries(ctx), request));
+  return httpAction(async (ctx, request) => {
+    try {
+      return await handler(withWriteConflictRetries(ctx), request);
+    } catch (error) {
+      return errorResponse(error);
+    }
+  });
 }

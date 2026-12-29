@@ -68,6 +68,11 @@ function trimAssetContext(asset: any, contentMax = 300) {
   };
 }
 
+/** How well the memories answer the query. Timings, candidate counts and the account stay in the HTTP API's response. */
+function trimCoverage(coverage: any) {
+  return { quality: coverage.quality, note: coverage.note };
+}
+
 export function trimRecallResponse(raw: any, contentMax = RECALL_MEMORY_CONTENT_MAX) {
   return {
     memories: (raw.memories ?? []).map((memory: any) => trimMemory(memory, contentMax)),
@@ -81,7 +86,7 @@ export function trimRecallResponse(raw: any, contentMax = RECALL_MEMORY_CONTENT_
     ...(raw.degradation !== undefined ? { degradation: raw.degradation } : {}),
     ...(raw.retrieval !== undefined ? { retrieval: raw.retrieval } : {}),
     ...(raw.warnings !== undefined ? { warnings: raw.warnings } : {}),
-    ...(raw.diagnostics !== undefined ? { diagnostics: raw.diagnostics } : {}),
+    ...(raw.diagnostics?.coverage ? { diagnostics: { coverage: trimCoverage(raw.diagnostics.coverage) } } : {}),
     ...(raw.counts !== undefined ? { counts: raw.counts } : {}),
   };
 }

@@ -45,6 +45,7 @@
     ]
   },
   "excluded": {
+    "crystal_delete_knowledge_base": "deletes a knowledge base and every memory in it (destructiveHint)",
     "crystal_edit": "overwrites a memory in place with no recoverable copy",
     "crystal_empty_knowledge_base": "deletes every memory in a knowledge base (destructiveHint)",
     "crystal_forget": "archives or permanently deletes a memory",

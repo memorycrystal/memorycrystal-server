@@ -60,9 +60,16 @@ claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header 
 
 Other apps: add a remote server of type "streamable HTTP" with that address and header. Apps that accept only an address, with no way to send a header, are not supported yet.
 
-**Fewer tool definitions.** By default your app sees all 23 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Changing, replacing and forgetting memories needs the default mode.
+**Fewer tool definitions.** By default your app sees all 24 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Changing, replacing and forgetting memories, and deleting knowledge bases, needs the default mode.
 
 Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYSTAL_API_URL` to `https://YOUR-DOMAIN` and use the same key.
+
+## Good to know
+
+- **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory takes about five seconds.
+- **After a crash or a forced stop,** stored memories are safe. One that the model had not read yet appears in recall within about a minute of the restart.
+- **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (hidden characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
+- **Repeats are merged.** Saving the same title and text again returns the existing memory. A shorter restatement that adds nothing to an older memory is archived under it. Different facts, numbers, dates and names are kept apart.
 
 ## Keep it safe
 
@@ -70,6 +77,7 @@ Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYS
 - **One owner.** Everyone who uses the key shares one memory. Give each person or company their own deployment.
 - **Backups are your choice.** Everything is on the volume at `/data`, and this server sets up no backup of its own. Pick the system you already trust. Railway offers volume backups. Render takes a daily disk snapshot, but [advises against restoring one for a database](https://render.com/docs/disks#restoring-a-custom-database). Copy the volume only while the server is stopped. Deleting the volume deletes every memory.
 - Only the gateway is reachable from outside. The database's admin port and the search model listen inside the container only.
+- The container starts as root only to prepare the volume, which hosts create as root. Every service then runs as the unprivileged user `node`, without a way to regain rights.
 
 ## Update
 

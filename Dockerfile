@@ -55,5 +55,7 @@ RUN chown node:node /opt/ollama/models
 COPY --from=app /app /app
 WORKDIR /app
 ENV NODE_ENV=production MEMORY_CRYSTAL_CONTAINER=1
+# No USER on purpose: hosts mount the volume as root. The entrypoint prepares its two folders there, then runs everything
+# as the unprivileged user "node" (setpriv, no new privileges).
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/app/entrypoint.sh"]

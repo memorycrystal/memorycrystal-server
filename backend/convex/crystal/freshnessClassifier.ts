@@ -45,7 +45,7 @@ const PRESENT_STATE =
 // A concrete magnitude: a number, money amount, percentage, or a number-word.
 // This alone is a strong volatility signal ("13 open deals", "$12,400", "5%").
 const NUMERIC_MAGNITUDE =
-  /(\$\s?\d|\b\d[\d,.]*\b|\b\d+%|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand|million|billion)\b)/i;
+  /(\$\s?\d+(?:[,.]\d+)*|\b\d+(?:[,.]\d+)*%|\b\d[\d,.]*\b|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand|million|billion)\b)/i;
 
 // A changeable status word. On its own this is a weak signal (a terminal state
 // like "the deal is closed" is durable), so we only treat it as volatile when it
@@ -61,7 +61,7 @@ const VOLATILITY_CUE =
 // An explicit date/time anchor already present in the content. If the author
 // dated it, it is no longer a floating "true forever" claim — do not flag.
 const DATE_ANCHOR =
-  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:19|20)\d{2}|q[1-4]\s*(?:19|20)?\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|yesterday|today|tomorrow|last\s+(?:week|month|quarter|year)|this\s+(?:week|month|quarter|year)|as\s+of\s+\w+\s+\d)\b/i;
+  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:19|20)\d{2}|q[1-4]\s*(?:19|20)?\d{2}|fy\s?(?:19|20)?\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|yesterday|today|tomorrow|last\s+(?:week|month|quarter|year)|this\s+(?:week|month|quarter|year)|as\s+of\s+\w+\s+\d)\b/i;
 
 // Durable / identity / decision markers. Their presence means the statement is
 // about how the world is *wired*, not a momentary reading — never flag.

@@ -29,7 +29,7 @@ const memoryCategories = [
 ] as const;
 const recallModes = ["general", "decision", "project", "people", "workflow", "conversation"] as const;
 
-export type ToolRoute = { method: "GET" | "POST" | "PATCH"; path: string };
+export type ToolRoute = { method: "GET" | "POST" | "PATCH" | "DELETE"; path: string };
 
 export type ToolContract = {
   name: string;
@@ -111,8 +111,36 @@ export function trimRecallMessages(rows: unknown, contentMax = RECALL_MESSAGE_CO
     .map((row) => trimRecallMessage(row, contentMax));
 }
 
-/** Pass `relatedExisting` through unchanged in shape, capped at three rows. */
-export function trimRememberResponse<T>(result: T): T {
+/** Drop `contradictionCheck` from a write response. The check no longer exists; the API still sends the field for old clients. */
+export function trimWriteResponse<T>(result: T): T {
+  if (!result || typeof result !== "object" || !("contradictionCheck" in result)) return result;
+  const { contradictionCheck: _removed, ...rest } = result as Record<string, unknown>;
+  return rest as T;
+}
+
+const KNOWLEDGE_HIT_FIELDS = [
+  "memoryId", "title", "content", "store", "category", "tags", "createdAt", "sourceRole", "metadata", "vectorScore", "textMatchScore",
+];
+
+const withoutOwner = ({ userId: _owner, _creationTime: _created, ...base }: Record<string, any>) => base;
+
+/** What the knowledge-base tools answer: bases without their owner's account id, and hits without the ranking internals. */
+export function trimKnowledgeResponse<T>(response: T): T {
+  if (!response || typeof response !== "object") return response;
+  const { knowledgeBase, knowledgeBases, memories, ...rest } = response as Record<string, any>;
+  return {
+    ...rest,
+    ...(knowledgeBase ? { knowledgeBase: withoutOwner(knowledgeBase) } : {}),
+    ...(Array.isArray(knowledgeBases) ? { knowledgeBases: knowledgeBases.map(withoutOwner) } : {}),
+    ...(Array.isArray(memories)
+      ? { memories: memories.map((hit) => Object.fromEntries(KNOWLEDGE_HIT_FIELDS.filter((key) => hit?.[key] !== undefined).map((key) => [key, hit[key]]))) }
+      : {}),
+  } as T;
+}
+
+/** A trimmed write response with `relatedExisting` capped at three rows. */
+export function trimRememberResponse<T>(response: T): T {
+  const result = trimWriteResponse(response);
   if (!result || typeof result !== "object") return result;
   const record = result as Record<string, unknown>;
   if (!("relatedExisting" in record)) return result;
@@ -148,7 +176,6 @@ export const crystal_recall: ToolContract = {
     categories: z.array(z.enum(memoryCategories)).optional().describe("Filter by categories"),
     tags: z.array(z.string()).optional().describe("Filter by tags"),
     limit: z.number().int().min(1).max(20).optional().meta({ default: DEFAULT_RECALL_LIMIT }).describe("Maximum results"),
-    includeArchived: z.boolean().optional().describe("Include archived memories"),
     agentPool: z.enum(["account", "layer", "agent"]).optional().describe("Memory pool: account, agent layer plus shared overlay (layer), or agent layer alone (agent). MCP defaults to layer; without an operator policy all modes use the account pool. Relevance control, not security."),
     messageLimit: z.number().int().min(0).max(10).optional().describe("Maximum message matches (0 disables them; default 3, maximum 10)"),
     turnId: z.string().optional().describe("Current capture turn id; a matching user message within the own-prompt suppression window is excluded"),
@@ -163,7 +190,7 @@ export const crystal_recall: ToolContract = {
 export const crystal_remember: ToolContract = {
   name: "crystal_remember",
   title: "Remember",
-  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
+  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
   route: { method: "POST", path: "/api/mcp/capture" },
   trimmer: "trimRememberResponse",
   input: {
@@ -320,6 +347,7 @@ export const crystal_forget: ToolContract = {
   description: "Archive or permanently delete a memory. Use archive (permanent=false, the default) to soft-delete so the memory can be recovered. Use permanent=true only when you are certain the memory should be irretrievably deleted.",
   route: { method: "POST", path: "/api/mcp/forget" },
   trimmer: "none",
+  annotations: { destructiveHint: true, readOnlyHint: false },
   input: {
     memoryId: z.string().describe("The memory ID to archive"),
     permanent: z.boolean().optional().describe("Permanently delete instead of archiving"),
@@ -478,6 +506,19 @@ export const crystal_empty_knowledge_base: ToolContract = {
   },
 };
 
+export const crystal_delete_knowledge_base: ToolContract = {
+  name: "crystal_delete_knowledge_base",
+  title: "Delete knowledge base",
+  description: "Delete an owned knowledge base: it is deactivated and every memory in it is archived, so none of it is listed or searched any more. Destructive: obtain explicit user approval first. Use crystal_empty_knowledge_base to remove the memories but keep the knowledge base and its settings.",
+  route: { method: "DELETE", path: "/api/knowledge-bases/:id" },
+  trimmer: "none",
+  annotations: { destructiveHint: true, readOnlyHint: false },
+  input: {
+    knowledgeBaseId: z.string().optional(),
+    knowledgeBaseName: z.string().optional(),
+  },
+};
+
 export const crystal_set_knowledge_base_access: ToolContract = {
   name: "crystal_set_knowledge_base_access",
   title: "Set knowledge base access",
@@ -569,6 +610,7 @@ export const MCP_TOOLS: Record<string, ToolContract> = {
   crystal_list_knowledge_bases,
   crystal_list_knowledge_base_memories,
   crystal_empty_knowledge_base,
+  crystal_delete_knowledge_base,
   crystal_set_knowledge_base_access,
   crystal_query_knowledge_base,
   crystal_import_knowledge,
@@ -751,7 +793,7 @@ export const CODE_MODE_RESULT_SCHEMAS = {
       ok: z.literal(true),
       id: z.string(),
       relatedExisting: z.array(z.object({ memoryId: z.string(), title: z.string(), createdAt: z.number() })).optional(),
-      contradictionCheck: z.unknown().optional(),
+      deduped: z.literal(true).optional(),
       freshnessWarning: z.unknown().optional(),
     }),
     z.object({ ok: z.literal(true), skipped: z.literal(true), reason: z.string() }),

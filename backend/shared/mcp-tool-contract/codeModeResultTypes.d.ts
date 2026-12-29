@@ -186,7 +186,8 @@ interface RememberedMemory {
   id: string;
   /** At most 3 similar memories that already exist. */
   relatedExisting?: { memoryId: string; title: string; createdAt: number }[];
-  contradictionCheck?: unknown;
+  /** Set when the same text was already saved; id is that memory. */
+  deduped?: true;
   freshnessWarning?: unknown;
 }
 

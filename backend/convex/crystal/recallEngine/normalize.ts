@@ -10,29 +10,24 @@ import {
   normalizeRecallMessageFields,
   normalizeProjectContext,
   optionalStringList,
-  parseFlexibleTimeMs,
+  requestQuery,
+  requestTimeWindow,
 } from "./httpFields";
 import type { McpNormalizeResult, NormalizedRecallRequest } from "./types";
 
 export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeResult> {
   if (body?.agentPool !== undefined && !["account", "layer", "agent"].includes(body.agentPool)) return { ok: false, status: 400, error: "invalid agentPool" };
-  const query = String(body?.query ?? "").trim();
+  const query = requestQuery(body);
   const limit = clampHttpRecallLimit(body?.limit);
   const channel = normalizeChannel(body?.channel);
   const sessionKey = normalizeChannel(body?.sessionKey);
   const scopeToSession = body?.scopeToSession === true && Boolean(sessionKey);
-  const recallSinceMs = parseFlexibleTimeMs(
-    body?.fromMs ?? body?.sinceMs ?? body?.from ?? body?.after ?? body?.since ?? body?.startDate,
-  );
-  const recallBeforeMs = parseFlexibleTimeMs(
-    body?.toMs ?? body?.beforeMs ?? body?.to ?? body?.before ?? body?.until ?? body?.endDate,
-  );
+  const { sinceMs: recallSinceMs, beforeMs: recallBeforeMs } = requestTimeWindow(body);
   const mode = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "";
   const requestedStores = Array.isArray(body?.stores) ? body.stores.map(String) : undefined;
   const requestedCategories = Array.isArray(body?.categories) ? body.categories.map(String) : undefined;
   const agentId = typeof body?.agentId === "string" ? body.agentId.trim() : "";
   const { projectId, repoSlug } = await normalizeProjectContext(body?.projectId, body?.repoSlug);
-  if (!query) return { ok: false, status: 400, error: "query is required" };
   const request = httpRecallRequest({
     body,
     query,

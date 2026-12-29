@@ -208,6 +208,11 @@ export const validateApiKey = internalQuery({
   },
 });
 
+/** True while a stored last use is recent enough that touchLastUsedAt would not write. */
+export function lastUsedAtIsFresh(lastUsedAt: number | undefined, now = Date.now()): boolean {
+  return Boolean(lastUsedAt) && now - lastUsedAt! < LAST_USED_AT_FRESHNESS_SLA_MS;
+}
+
 export const touchLastUsedAt = internalMutation({
   // usedAt is the request time, so a write scheduled behind the request records when the key was used.
   args: { keyHash: v.string(), usedAt: v.optional(v.number()) },
@@ -218,8 +223,7 @@ export const touchLastUsedAt = internalMutation({
       .withIndex("by_key_hash", (q) => q.eq("keyHash", keyHash))
       .first();
     if (!key) return;
-    if (key.lastUsedAt && now - key.lastUsedAt < LAST_USED_AT_FRESHNESS_SLA_MS)
-      return;
+    if (lastUsedAtIsFresh(key.lastUsedAt, now)) return;
     await ctx.db.patch(key._id, { lastUsedAt: now });
   },
 });

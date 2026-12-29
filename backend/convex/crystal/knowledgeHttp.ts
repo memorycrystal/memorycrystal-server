@@ -1,3 +1,4 @@
+import { HttpInputError, readJsonObject } from "./httpErrors";
 import { rateLimitHeaders } from "./httpAuth";
 import { conflictRetryingHttpAction } from "./writeConflicts";
 import type { ActionCtx } from "../_generated/server";
@@ -12,14 +13,6 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
-}
-
-async function parseBody(request: Request): Promise<any> {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
 }
 
 function extractBearerToken(request: Request): string | null {
@@ -87,6 +80,17 @@ function normalizeBackfillType(value: unknown): "embeddings" | "retired" | null 
   return null;
 }
 
+/** The request's chunks. One that cannot be stored refuses the whole request, before anything is written. */
+export function requestChunks(body: any): any[] {
+  if (!Array.isArray(body.chunks) || body.chunks.length === 0) throw new HttpInputError("chunks[] is required");
+  body.chunks.forEach((chunk: any, index: number) => {
+    if (typeof chunk?.content !== "string" || !chunk.content.trim()) {
+      throw new HttpInputError(`chunks[${index}].content must be text that is not empty`);
+    }
+  });
+  return body.chunks;
+}
+
 const knowledgeBasesApi = (internal as any).crystal.knowledgeBases;
 
 // KB reads return chunk text to agents: shape each chunk like every other
@@ -120,7 +124,7 @@ export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request
   }
 
   if (request.method === "POST") {
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
     if (typeof body.name !== "string" || body.name.trim().length === 0) {
       return json({ error: "name is required" }, 400);
     }
@@ -141,7 +145,17 @@ export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request
       }
     );
 
-    return json({ knowledgeBaseId }, 201);
+    // Names need not be unique, but two bases with one name are usually a repeated request.
+    const name = body.name.trim().toLowerCase();
+    const others = await ctx.runQuery(knowledgeBasesApi.listKnowledgeBasesInternal, { userId: auth.userId, includeInactive: false });
+    const twin = (others as any[]).find((kb) => kb._id !== knowledgeBaseId && String(kb.name).trim().toLowerCase() === name);
+    return json({
+      knowledgeBaseId,
+      ...(twin ? {
+        existingKnowledgeBaseId: twin._id,
+        warning: "Another active knowledge base already has this name. Use ids to tell them apart, or delete the one you do not need.",
+      } : {}),
+    }, 201);
   }
 
   return json({ error: "Method not allowed" }, 405);
@@ -156,7 +170,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
   if (rateLimitResponse) return rateLimitResponse;
 
   if (request.method === "POST" && knowledgeBaseId === "backfill" && tail.length === 0) {
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
     const type = normalizeBackfillType(body.type);
     const requestedKnowledgeBaseId = typeof body.knowledgeBaseId === "string" && CONVEX_ID_RE.test(body.knowledgeBaseId)
       ? body.knowledgeBaseId as any
@@ -213,7 +227,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
   }
 
   if (request.method === "POST" && tail.length === 1 && tail[0] === "backfill") {
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
     const type = normalizeBackfillType(body.type);
     if (!type) return json({ error: "type must be embeddings" }, 400);
     if (type === "retired") return json({ error: "Graph backfill was removed" }, 410);
@@ -228,7 +242,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
   }
 
   if (request.method === "POST" && tail.length === 1 && tail[0] === "lifecycle") {
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
     if (!['archive', 'delete', 'reindex', 'recount'].includes(body.operation)) {
       return json({ error: "operation must be archive, delete, reindex, or recount" }, 400);
     }
@@ -247,7 +261,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
       return json(job);
     }
     if (request.method === "POST") {
-      const body = await parseBody(request);
+      const body = await readJsonObject(request);
       if (!['paused', 'queued', 'cancelled'].includes(body.state)) {
         return json({ error: "state must be paused, queued, or cancelled" }, 400);
       }
@@ -321,7 +335,10 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
     if (!knowledgeBase) {
       return json({ error: "Knowledge base not found" }, 404);
     }
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
+    if (body.name !== undefined && (typeof body.name !== "string" || !body.name.trim())) {
+      return json({ error: "name must be text that is not empty" }, 400);
+    }
     const patch: Record<string, unknown> = { updatedAt: Date.now() };
     if (typeof body.name === "string") patch.name = body.name;
     if (typeof body.description === "string") patch.description = body.description;
@@ -371,21 +388,13 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
   }
 
   if (request.method === "POST" && tail.length === 1 && tail[0] === "import") {
-    const body = await parseBody(request);
-    const chunks = Array.isArray(body.chunks)
-      ? body.chunks
-          .filter((chunk: unknown) => chunk && typeof chunk === "object" && typeof (chunk as any).content === "string")
-          .map((chunk: any) => ({
-            content: chunk.content,
-            metadata: chunk.metadata && typeof chunk.metadata === "object" ? chunk.metadata : undefined,
-            // Upsert-by-key: replaces the existing chunk with this key in place.
-            dedupeKey: typeof chunk.dedupeKey === "string" ? chunk.dedupeKey : undefined,
-          }))
-      : [];
-
-    if (chunks.length === 0) {
-      return json({ error: "chunks[] is required" }, 400);
-    }
+    const body = await readJsonObject(request);
+    const chunks = requestChunks(body).map((chunk: any) => ({
+      content: chunk.content,
+      metadata: chunk.metadata && typeof chunk.metadata === "object" ? chunk.metadata : undefined,
+      // Upsert-by-key: replaces the existing chunk with this key in place.
+      dedupeKey: typeof chunk.dedupeKey === "string" ? chunk.dedupeKey : undefined,
+    }));
 
     const result = await ctx.runAction(
       knowledgeBasesApi.batchImportChunksInternal,
@@ -437,24 +446,16 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
 
   // Bulk insert — inserts rows WITHOUT embedding/enrichment (for large migrations)
   if (request.method === "POST" && tail.length === 1 && tail[0] === "bulk-insert") {
-    const body = await parseBody(request);
-    const chunks = Array.isArray(body.chunks)
-      ? body.chunks
-          .filter((chunk: unknown) => chunk && typeof chunk === "object" && typeof (chunk as any).content === "string")
-          .map((chunk: any) => ({
-            content: chunk.content,
-            title: typeof chunk.title === "string" ? chunk.title : undefined,
-            sourceType: typeof chunk.sourceType === "string" ? chunk.sourceType : undefined,
-            chunkIndex: typeof chunk.chunkIndex === "number" ? chunk.chunkIndex : undefined,
-            totalChunks: typeof chunk.totalChunks === "number" ? chunk.totalChunks : undefined,
-            scope: typeof chunk.scope === "string" ? chunk.scope : undefined,
-            dedupeKey: typeof chunk.dedupeKey === "string" ? chunk.dedupeKey : undefined,
-          }))
-      : [];
-
-    if (chunks.length === 0) {
-      return json({ error: "chunks[] is required" }, 400);
-    }
+    const body = await readJsonObject(request);
+    const chunks = requestChunks(body).map((chunk: any) => ({
+      content: chunk.content,
+      title: typeof chunk.title === "string" ? chunk.title : undefined,
+      sourceType: typeof chunk.sourceType === "string" ? chunk.sourceType : undefined,
+      chunkIndex: typeof chunk.chunkIndex === "number" ? chunk.chunkIndex : undefined,
+      totalChunks: typeof chunk.totalChunks === "number" ? chunk.totalChunks : undefined,
+      scope: typeof chunk.scope === "string" ? chunk.scope : undefined,
+      dedupeKey: typeof chunk.dedupeKey === "string" ? chunk.dedupeKey : undefined,
+    }));
     const aggregate = {
       importedCount: 0,
       updatedCount: 0,
@@ -480,7 +481,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
   }
 
   if (request.method === "POST" && tail.length === 1 && tail[0] === "query") {
-    const body = await parseBody(request);
+    const body = await readJsonObject(request);
     if (typeof body.query !== "string" || body.query.trim().length === 0) {
       return json({ error: "query is required" }, 400);
     }

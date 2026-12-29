@@ -1405,6 +1405,33 @@ export const deleteDuplicateMessage = internalMutation({
   },
 });
 
+const DELETE_MESSAGES_BATCH = 100;
+
+/** Deletes the owner's named messages, or one batch of a session. Ids that are unknown or someone else's are skipped. */
+export const deleteMessagesForUserInternal = internalMutation({
+  args: {
+    userId: v.string(),
+    messageIds: v.optional(v.array(v.string())),
+    sessionKey: v.optional(v.string()),
+  },
+  handler: async (ctx, { userId, messageIds, sessionKey }) => {
+    const rows = messageIds
+      ? await Promise.all([...new Set(messageIds)].map((value) => {
+          const id = ctx.db.normalizeId("crystalMessages", value);
+          return id && ctx.db.get(id);
+        }))
+      : sessionKey
+        ? await ctx.db.query("crystalMessages")
+            .withIndex("by_session_time", (q) => q.eq("userId", userId).eq("sessionKey", sessionKey))
+            .take(DELETE_MESSAGES_BATCH)
+        : [];
+    const owned = rows.filter((row): row is Doc<"crystalMessages"> => row?.userId === userId);
+    for (const row of owned) await ctx.db.delete(row._id);
+    if (owned.length) await applyDashboardTotalsDelta(ctx, userId, { totalMessagesDelta: -owned.length });
+    return { deleted: owned.length, more: !messageIds && rows.length === DELETE_MESSAGES_BATCH };
+  },
+});
+
 const cleanupApplyMode = v.union(v.literal("dry-run"), v.literal("apply"));
 
 const appendCleanupMetadata = (

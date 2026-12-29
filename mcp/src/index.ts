@@ -4,8 +4,8 @@ import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
-import { MCP_TOOLS, toolInputSchema, trimRememberResponse } from "./contract/toolContract.js";
-import { ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
 import { toTextResult } from "./result.js";
@@ -17,6 +17,7 @@ import {
   createHybridTools,
   hostCallRequest,
   HYBRID_CLASSIC_TOOLS,
+  hybridDescription,
   inHostCall,
   HYBRID_TOOLS,
   executeTimeLimits,
@@ -26,7 +27,7 @@ import {
 } from "./codemode/hybrid.js";
 
 type ApiRequestOptions = {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
   apiKey?: string;
   body?: unknown;
@@ -94,7 +95,7 @@ async function callMemoryCrystalApi<T>({ method = "POST", path, apiKey, body, si
     );
   }
 
-  const hasBody = method !== "GET";
+  const hasBody = method !== "GET" && method !== "DELETE";
   const response = await fetch(`${getApiBaseUrl()}${path}`, {
     method,
     headers: {
@@ -163,6 +164,23 @@ function recallResponse(raw: unknown): unknown {
   return requireLists(raw, "recall", "memories");
 }
 
+/** Wrong arguments in words: one "path: message" for each of the first five. */
+function describeIssues(error: z.ZodError): string {
+  return error.issues.slice(0, 5).map((issue) => `${issue.path.join(".") || "arguments"}: ${issue.message}`).join("; ");
+}
+
+/**
+ * Unknown arguments are ignored, not refused, so a client with an older tool list keeps working. The caller is told in a
+ * second text block, because a misspelt filter would otherwise look like an unfiltered result.
+ */
+function withIgnoredArguments(result: CallToolResult, args: Record<string, unknown>, known: string[]): CallToolResult {
+  const ignored = Object.keys(args).filter((key) => !known.includes(key));
+  if (ignored.length === 0) return result;
+  const names = ignored.slice(0, 10).map((key) => key.slice(0, 60)).join(", ");
+  const text = `Ignored unknown arguments: ${names}. This tool accepts: ${known.join(", ") || "no arguments"}.`;
+  return { ...result, content: [...result.content, { type: "text", text }] };
+}
+
 export function createServer(req: Request, toolMode: ToolMode = resolveToolMode()): McpServer {
   const apiKey = getApiKeyFromRequest(req);
 
@@ -176,20 +194,18 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         tools: {},
       },
       instructions:
-        "Use these tools to search, save, checkpoint, and inspect Memory Crystal data through the hosted API.",
+        "Use these tools to search, save, checkpoint, and inspect Memory Crystal data.",
     }
   );
 
-  // Hybrid only: keep every registration so a tool can be hidden by name and its handler still called.
+  // Every registration is kept by name: the call handler below looks tools up here, and hybrid hides some.
   const registered = new Map<string, RegisteredTool>();
-  if (toolMode === "hybrid") {
-    const register = server.registerTool.bind(server) as (...args: unknown[]) => RegisteredTool;
-    server.registerTool = ((...args: unknown[]) => {
-      const tool = register(...args);
-      registered.set(args[0] as string, tool);
-      return tool;
-    }) as typeof server.registerTool;
-  }
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => RegisteredTool;
+  server.registerTool = ((...args: unknown[]) => {
+    const tool = register(...args);
+    registered.set(args[0] as string, tool);
+    return tool;
+  }) as typeof server.registerTool;
 
   // 1. crystal_recall — Semantic search over memories
   server.registerTool(
@@ -200,7 +216,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_recall.input,
     },
     async ({
-      query, mode, stores, categories, tags, limit, includeArchived, channel, sessionKey,
+      query, mode, stores, categories, tags, limit, channel, sessionKey,
       agentId, agentPool, projectId, repoSlug, scopeToSession, messageLimit, turnId, excludeRecentMessagesMs,
     }) => {
       const raw = recallResponse(await callMemoryCrystalApi({
@@ -208,7 +224,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         apiKey,
         body: {
           query, mode, stores, categories, tags, limit: limit ?? DEFAULT_RECALL_LIMIT,
-          includeArchived, channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId,
+          channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId,
           agentPool: agentPool ?? "layer",
           repoSlug, scopeToSession, messageLimit, turnId, excludeRecentMessagesMs,
         },
@@ -251,7 +267,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         apiKey,
         body: { ...buildWriteRequestBody(args), agentId: resolveAgentId(args.agentId, args.scopeChannel ?? args.channel) },
       });
-      return toTextResult(result);
+      return toTextResult(trimWriteResponse(result));
     }
   );
 
@@ -275,7 +291,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           apiKey,
           body: { ...buildWriteRequestBody(args), agentId: resolveAgentId(args.agentId, args.scopeChannel ?? args.channel) },
         });
-        return toTextResult(result);
+        return toTextResult(trimWriteResponse(result));
       }
     );
   }
@@ -400,6 +416,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       title: MCP_TOOLS.crystal_forget.title,
       description: MCP_TOOLS.crystal_forget.description,
       inputSchema: MCP_TOOLS.crystal_forget.input,
+      annotations: MCP_TOOLS.crystal_forget.annotations,
     },
     async ({ memoryId, permanent, reason, channel, agentId }) => {
       // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
@@ -607,7 +624,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         path: withQuery("/api/knowledge-bases", { includeInactive, scope: scope ?? channel, agentId }),
         apiKey,
       });
-      return toTextResult(result);
+      return toTextResult(trimKnowledgeResponse(result));
     }
   );
 
@@ -650,6 +667,20 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         return toTextResult(await callMemoryCrystalApi({ apiKey, path: `/api/knowledge-bases/${encodeURIComponent(id)}/empty` }));
       } catch (error) {
         return toolErrorResult(error instanceof Error ? error.message : "Failed to empty knowledge base");
+      }
+  });
+
+  server.registerTool("crystal_delete_knowledge_base", {
+      title: MCP_TOOLS.crystal_delete_knowledge_base.title,
+      description: MCP_TOOLS.crystal_delete_knowledge_base.description,
+      inputSchema: MCP_TOOLS.crystal_delete_knowledge_base.input,
+      annotations: MCP_TOOLS.crystal_delete_knowledge_base.annotations,
+    }, async ({ knowledgeBaseId, knowledgeBaseName }) => {
+      try {
+        const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName);
+        return toTextResult(await callMemoryCrystalApi({ method: "DELETE", apiKey, path: `/api/knowledge-bases/${encodeURIComponent(id)}` }));
+      } catch (error) {
+        return toolErrorResult(error instanceof Error ? error.message : "Failed to delete knowledge base");
       }
   });
 
@@ -725,7 +756,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           apiKey,
           body: { query, limit, agentId: resolveAgentId(agentId, channel), channel },
         });
-        return toTextResult(result);
+        return toTextResult(trimKnowledgeResponse(result));
       } catch (error) {
         return toolErrorResult(error instanceof Error ? error.message : "Failed to query knowledge base");
       }
@@ -780,7 +811,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
 
   if (toolMode === "hybrid") registerHybridTools(server, registered, apiKey);
   const listed = toolMode === "hybrid"
-    ? [...HYBRID_CLASSIC_TOOLS.map((name) => MCP_TOOLS[name]), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
+    ? [...HYBRID_CLASSIC_TOOLS.map((name) => ({ ...MCP_TOOLS[name], description: hybridDescription(name) })), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
     : Object.values(MCP_TOOLS);
 
   server.server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -793,6 +824,25 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       ...(tool.annotations ? { annotations: tool.annotations } : {}),
     })),
   }));
+
+  // Not the SDK's handler: it answers wrong arguments with raw validator JSON, and drops unknown ones in silence.
+  const inputs = new Map(listed.map((tool) => [tool.name, z.object(tool.input)]));
+  server.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+    const { name, arguments: args = {} } = request.params;
+    try {
+      const tool = registered.get(name);
+      const input = inputs.get(name);
+      if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name} not found`);
+      const parsed = input.safeParse(args);
+      if (!parsed.success) {
+        throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
+      }
+      const run = tool.handler as (args: unknown, extra: unknown) => CallToolResult | Promise<CallToolResult>;
+      return withIgnoredArguments(await run(parsed.data, extra), args, Object.keys(input.shape));
+    } catch (error) {
+      return toolErrorResult(error instanceof Error ? error.message : String(error));
+    }
+  });
 
   return server;
 }
@@ -807,7 +857,9 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
 function registerHybridTools(server: McpServer, registered: Map<string, RegisteredTool>, apiKey: string | undefined) {
   const handlers = new Map([...registered].map(([name, tool]) => [name, tool.handler as (args: unknown, extra: unknown) => unknown]));
   for (const [name, tool] of registered) {
-    if (!HYBRID_CLASSIC_TOOLS.includes(name)) tool.remove();
+    if (HYBRID_CLASSIC_TOOLS.includes(name)) continue;
+    tool.remove();
+    registered.delete(name);
   }
   const hybrid = createHybridTools({
     catalogue: CODE_MODE_CATALOGUE,
@@ -839,9 +891,11 @@ function registerHybridTools(server: McpServer, registered: Map<string, Register
  * JSON-RPC batch requests (arrays) are handled element-by-element.
  */
 function normalizeMissingArguments(body: unknown): unknown {
-  if (Array.isArray(body)) {
-    return body.map((item) => normalizeMissingArguments(item));
-  }
+  // One level only: a batch holds messages, never batches.
+  return Array.isArray(body) ? body.map(withArguments) : withArguments(body);
+}
+
+function withArguments(body: unknown): unknown {
   if (!body || typeof body !== "object") return body;
   const obj = body as Record<string, unknown>;
   if (obj.method !== "tools/call") return obj;
@@ -852,6 +906,10 @@ function normalizeMissingArguments(body: unknown): unknown {
 }
 
 async function handleMcpRequest(req: Request, res: express.Response) {
+  if (Array.isArray(req.body) && req.body.length === 0) {
+    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The batch is empty." }, id: null });
+    return;
+  }
   const toolMode = resolveToolMode();
   const server = createServer(req, toolMode);
   const transport = new StreamableHTTPServerTransport({

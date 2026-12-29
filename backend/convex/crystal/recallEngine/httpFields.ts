@@ -1,5 +1,6 @@
 import { deriveRepoProjectId, normalizeRepoSlug } from "../projectIdentity";
 export { normalizeRepoSlug } from "../projectIdentity";
+import { HttpInputError } from "../httpErrors";
 import { redactSecrets } from "../redactSecrets";
 import { normalizeProjectId } from "./sourceRole";
 
@@ -31,6 +32,35 @@ export function parseFlexibleTimeMs(value: unknown): number | undefined {
   }
   const parsed = Date.parse(trimmed);
   return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+const WINDOW_FIELDS = {
+  sinceMs: ["fromMs", "sinceMs", "from", "after", "since", "startDate"],
+  beforeMs: ["toMs", "beforeMs", "to", "before", "until", "endDate"],
+} as const;
+
+/** The request's time window. A date that cannot be read is refused: ignoring it would search all of history. */
+export function requestTimeWindow(body: any): { sinceMs?: number; beforeMs?: number } {
+  const read = (names: readonly string[]) => {
+    const name = names.find((candidate) => body?.[candidate] !== undefined && body[candidate] !== null);
+    if (!name) return undefined;
+    const value = body[name];
+    const parsed = parseFlexibleTimeMs(value);
+    if (parsed === undefined && !(typeof value === "string" && !value.trim())) {
+      throw new HttpInputError(`${name} is not a date. Use a date such as 2026-01-31, a full ISO time, or epoch milliseconds.`);
+    }
+    return parsed;
+  };
+  return { sinceMs: read(WINDOW_FIELDS.sinceMs), beforeMs: read(WINDOW_FIELDS.beforeMs) };
+}
+
+/** The request's search text, trimmed. Anything but text is refused instead of being searched as "123" or "[object Object]". */
+export function requestQuery(body: any): string {
+  const query = body?.query;
+  if (query === undefined || query === null) throw new HttpInputError("query is required");
+  if (typeof query !== "string") throw new HttpInputError("query must be text");
+  if (!query.trim()) throw new HttpInputError("query is required");
+  return query.trim();
 }
 
 export function optionalStringList(...values: unknown[]): string[] | undefined {

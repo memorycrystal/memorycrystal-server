@@ -2629,32 +2629,27 @@ export const deleteKnowledgeBaseInternal: any = internalAction({
       throw new Error("Knowledge base not found");
     }
 
-    const memories = await ctx.runQuery(
-      internal.crystal.knowledgeBases.getKBMemoriesInternal,
-      { knowledgeBaseId: args.knowledgeBaseId, limit: 10000 }
-    ) as Array<{ _id: Id<"crystalMemories"> }>;
-
-    const archivedAt = Date.now();
-    for (const memory of memories) {
-      await ctx.runMutation(internal.crystal.knowledgeBases.archiveKnowledgeBaseMemoryInternal, {
-        memoryId: memory._id,
-        archivedAt,
-      });
+    // Every chunk, whoever may read it: a base closed to all agents must not keep its text active after a delete.
+    let archivedMemoryCount = 0;
+    for (let done = false; !done;) {
+      const batch: { archived: number; done: boolean; dashboardDelta: DashboardTotalsDelta } = await retryWriteConflicts(
+        () => ctx.runMutation(internal.crystal.knowledgeBases.archiveKnowledgeBaseBatchInternal, {
+          userId: args.userId,
+          knowledgeBaseId: args.knowledgeBaseId,
+          batch: 50,
+        }),
+      );
+      archivedMemoryCount += batch.archived;
+      done = batch.done;
+      if (hasDashboardTotalsDelta(batch.dashboardDelta)) {
+        await retryWriteConflicts(() => ctx.runMutation(
+          internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
+          { userId: args.userId, delta: batch.dashboardDelta },
+        ));
+      }
     }
 
-    await ctx.runMutation(internal.crystal.knowledgeBases.patchKnowledgeBaseInternal, {
-      userId: args.userId,
-      knowledgeBaseId: args.knowledgeBaseId,
-      patch: {
-        isActive: false,
-        updatedAt: archivedAt,
-      },
-    });
-
-    return {
-      knowledgeBaseId: args.knowledgeBaseId,
-      archivedMemoryCount: memories.length,
-    };
+    return { knowledgeBaseId: args.knowledgeBaseId, archivedMemoryCount };
   },
 });
 
