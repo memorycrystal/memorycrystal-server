@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import express, { type Request } from "express";
+import express, { type ErrorRequestHandler, type Request } from "express";
 import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
 import { MCP_TOOLS, toolInputSchema, trimRememberResponse } from "./contract/toolContract.js";
 import { ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -897,8 +897,9 @@ const allowedHosts = [
   "127.0.0.1",
   "[::1]",
 ].filter((value): value is string => Boolean(value));
-const app = createMcpExpressApp({ host, allowedHosts: [...new Set(allowedHosts)] });
-
+// Not the SDK's createMcpExpressApp: its own JSON parser runs first and refuses bodies over 100 KB.
+const app = express();
+app.use(hostHeaderValidation([...new Set(allowedHosts)]));
 app.use(express.json({ limit: "1mb" }));
 
 // MCP client compatibility middleware:
@@ -972,6 +973,18 @@ app.delete("/mcp", (_req, res) => {
     id: null,
   });
 });
+
+// A body that cannot be read (bad JSON, over 1 MB) gets a JSON-RPC error. Express would log it with the body.
+app.use(((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = Number(error?.status) || 500;
+  const [code, message] =
+    error?.type === "entity.too.large" ? [-32600, "The request is larger than 1 MB. Split it into smaller requests."]
+    : status < 500 ? [-32700, "The request body is not valid JSON."]
+    : [-32603, "Internal server error"];
+  console.error(`[mcp] request failed: status=${status} type=${error?.type ?? error?.name ?? "unknown"}`);
+  res.status(status).json({ jsonrpc: "2.0", error: { code, message }, id: null });
+}) as ErrorRequestHandler);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // An invalid CRYSTAL_TOOL_MODE or CRYSTAL_EXECUTE_TIMEOUT_MS stops startup instead of failing every request.

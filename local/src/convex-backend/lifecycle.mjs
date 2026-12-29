@@ -227,7 +227,8 @@ async function start(options) {
       "--instance-name", options.instanceName, "--instance-secret", options.instanceSecret,
       "--local-storage", join(dataDir, DATA_DIR_LAYOUT.storage), "--disable-beacon", join(dataDir, DATA_DIR_LAYOUT.database),
     ];
-    const env = childEnv({ path: options.path ?? process.env.PATH, tmpDir: run.tmpDir });
+    // A busy computer can pause a small query past the database's 1-second limit, which fails the whole request.
+    const env = { ...childEnv({ path: options.path ?? process.env.PATH, tmpDir: run.tmpDir }), DATABASE_UDF_USER_TIMEOUT_SECONDS: "10" };
     const exit = { settled: false };
     try {
       assertLock();
