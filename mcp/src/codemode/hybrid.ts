@@ -134,7 +134,11 @@ export function inHostCall(): boolean {
 export function hostCallRequest(method: string, path: string): AbortSignal | undefined {
   const call = hostCall.getStore();
   if (!call) return undefined;
-  if (!mayRequest(call.tool, method, path)) throw new Error("request outside the method's declared route");
+  if (!mayRequest(call.tool, method, path)) {
+    // The usual reason is an id that is not one: the path then no longer fits the route.
+    const takesId = MCP_TOOLS[call.tool].route.path.includes(":id");
+    throw new Error(takesId ? "invalid knowledgeBaseId: use the _id from listKnowledgeBases" : "request outside the method's declared route");
+  }
   return call.signal;
 }
 
@@ -221,12 +225,22 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
   }
 
   return {
+    /** Agents often know the classic names, so an unknown-tool error says where a hidden tool went. */
+    hiddenToolHint(name: string): string {
+      if (!Object.prototype.hasOwnProperty.call(MCP_TOOLS, name)) return "";
+      const method = offered.methods.find((entry) => entry.tool === name)?.method;
+      return method
+        ? `. This server runs in hybrid mode: call crystal.${method}(...) inside execute; search shows its arguments.`
+        : ". This server runs in hybrid mode, which leaves this tool out. It needs the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+    },
+
     search(args: unknown): CallToolResult {
       const parsed = searchInput.safeParse(args ?? {});
       if (!parsed.success) return toolError(`Invalid search arguments: ${describeIssues(parsed.error)}`);
       const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
-      const note = result.mode === "keyword" && CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " ")) ? `\n${CLASSIC_ONLY_NOTE}` : "";
-      return { content: [{ type: "text", text: formatCatalogueSearch(result) + note }] };
+      // The note comes first: the methods below it only resemble what was asked for.
+      const note = result.mode === "keyword" && CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " ")) ? `${CLASSIC_ONLY_NOTE}\n` : "";
+      return { content: [{ type: "text", text: note + formatCatalogueSearch(result) }] };
     },
 
     async execute(args: unknown, signal?: AbortSignal): Promise<CallToolResult> {

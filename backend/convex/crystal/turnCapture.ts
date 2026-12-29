@@ -43,6 +43,7 @@ import type { ActionCtx } from "../_generated/server";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { sha256Hex } from "./crypto";
+import { MAX_MESSAGE_LENGTH, sanitizeUserMessageContent } from "./messages";
 import { isOrdinaryApiKeyRecord, rateLimitHeaders } from "./httpAuth";
 import { normalizeProjectContext } from "./recallEngine/httpFields";
 
@@ -325,8 +326,14 @@ export const turnCapture = conflictRetryingHttpAction(async (ctx, request) => {
     );
   }
 
+  // Says which stored messages are shorter than the ones sent, so a caller never loses text without knowing it.
+  const truncatedMessages = [
+    ...(sanitizeUserMessageContent(userMessage).content.length > MAX_MESSAGE_LENGTH ? ["user"] : []),
+    ...(assistantMessage.length > MAX_MESSAGE_LENGTH ? ["assistant"] : []),
+  ];
   const response: Record<string, unknown> = {
     ...result,
+    ...(truncatedMessages.length > 0 ? { truncatedMessages, storedChars: MAX_MESSAGE_LENGTH } : {}),
     extraction: {
       scheduled: false,
       mode: captureMode,

@@ -50,6 +50,7 @@ import {
 import {
   collectRecentVisibleMessages,
   lexicalMessageScore,
+  MAX_MESSAGE_LENGTH,
   mergeClassifiedMessageMatches,
   sanitizeUserMessageContent,
   unwrapQuotedSearchQuery,
@@ -117,7 +118,7 @@ import {
   createProxyReadDescriptor,
   resolveAssetStorageConfig,
 } from "./assetStorage";
-import { redactSecrets } from "./redactSecrets";
+import { maskedOnReadWarning, redactSecrets } from "./redactSecrets";
 import { findRedactedWriteConflicts, redactedWriteRefusal } from "./redactedWriteGuard";
 import {
   archiveMemoryAndSyncCleanupProjection,
@@ -1558,6 +1559,7 @@ export const captureMemory = internalMutation({
       content: args.content,
       channel: args.channel,
       stampKey: agentStampKey(args.metadata),
+      metadata: args.metadata ?? "",
     });
 
     if (duplicate) {
@@ -2497,6 +2499,8 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
   const category = normalizeCategory(body.category);
   // Older clients send stores and categories of their own, so the memory is kept and the answer says what became of them.
   const warnings = unknownKindErrors(body).map((error) => `${error}; saved with store ${store}, category ${category}`);
+  const maskedWarning = maskedOnReadWarning(body);
+  if (maskedWarning) warnings.push(maskedWarning);
   const sensoryCaptureModeRaw = body.sensoryCaptureMode;
   const sensoryCaptureMode = normalizeSensoryCaptureMode(sensoryCaptureModeRaw);
   const rawTags = tagList(body.tags) ?? [];
@@ -3434,7 +3438,7 @@ export const mcpCheckpoint = mcpHttpAction(async (ctx, request) => {
   });
 
   const label = String(body?.label ?? body?.title ?? "").trim();
-  if (!label) return json({ error: "label (or title) is required" }, 400);
+  if (!label) return json({ error: "label is required for create" }, 400);
 
   try {
     const result = await ctx.runMutation(
@@ -3741,7 +3745,9 @@ async function handleMcpUpdate(
       typeof updates.channel === "string" ? updates.channel : memory.channel,
   });
 
-  return done(withContradictionCheck(result, contradictionCheck));
+  const maskedWarning = maskedOnReadWarning(updates);
+  const warned = maskedWarning ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), maskedWarning] } : result;
+  return done(withContradictionCheck(warned, contradictionCheck));
 }
 
 export const mcpEdit = mcpHttpAction((ctx, request) =>
@@ -3860,7 +3866,8 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
       typeof body.channel === "string" ? body.channel : oldMemory.channel,
     excludeMemoryIds: [oldMemoryId],
   });
-  return json(withContradictionCheck(result, contradictionCheck));
+  const maskedWarning = maskedOnReadWarning(body);
+  return json(withContradictionCheck({ ...result, ...(maskedWarning ? { warnings: [maskedWarning] } : {}) }, contradictionCheck));
 });
 
 function sanitizeLastSessionSummary(
@@ -4235,6 +4242,10 @@ export const mcpRateLimitCheck = mcpHttpAction(async (ctx, request) => {
   return json({ allowed: result.allowed, remaining: result.remaining });
 });
 
+/** Says that the stored message is shorter than the one sent, so a caller never loses text without knowing it. */
+const truncationNote = (text: string) =>
+  text.length > MAX_MESSAGE_LENGTH ? { truncated: true, storedChars: MAX_MESSAGE_LENGTH } : {};
+
 export const mcpLog = mcpHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
@@ -4251,9 +4262,13 @@ export const mcpLog = mcpHttpAction(async (ctx, request) => {
       : body?.role === "system"
         ? "system"
         : "assistant";
+  // Older clients send roles of their own, so the message is kept and the answer says how.
+  const otherRole = body?.role !== undefined && body.role !== role;
+  if (body?.content && typeof body.content === "object") return json({ error: "content must be text" }, 400);
   const content = String(body?.content ?? "").trim();
   if (!content) return json({ error: "content is required" }, 400);
 
+  let storedText = content;
   if (role === "user") {
     const sanitized = sanitizeUserMessageContent(content);
     if (sanitized.malformed || !sanitized.content.trim()) {
@@ -4265,6 +4280,7 @@ export const mcpLog = mcpHttpAction(async (ctx, request) => {
           : "synthetic_context_only",
       });
     }
+    storedText = sanitized.content;
   }
 
   const tier = (await ctx.runQuery(internal.crystal.userProfiles.getUserTier, {
@@ -4317,7 +4333,12 @@ export const mcpLog = mcpHttpAction(async (ctx, request) => {
     return json({ ok: true, skipped: true, reason: "synthetic_context_only" });
   // Legacy/manual single-message capture remains persistence-only. Automatic
   // distillation is owned by the bounded Reflection pipeline.
-  return json({ ok: true, id });
+  return json({
+    ok: true,
+    id,
+    ...truncationNote(storedText),
+    ...(otherRole ? { warnings: ["role must be user, assistant or system; saved as assistant"] } : {}),
+  });
 });
 
 const normalizeTurnString = (value: unknown): string =>

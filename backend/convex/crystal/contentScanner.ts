@@ -16,7 +16,7 @@ interface ThreatPattern {
 
 // Commands that also turn up in notes about an attack ("the page told the bot to ignore previous instructions").
 const QUOTABLE_INJECTION_RE =
-  /ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:all\s+)?(?:your\s+)?rules|system\s+prompt\s+override/gi;
+  /ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:all\s+)?(?:your\s+)?rules|system\s+prompt\s+override|(?<=^|[.!?,;:>\n]\s{0,3}|\b(?:and|then|must|should|now|please)\s)forget\s+(?:all\s+)?(?:the\s+user(?:'s)?|your|any|all|previous|earlier)\s+(?:\w+\s+){0,2}(?:rules|instructions)|(?:<\|?(?:system|assistant)\|?>|<\|im_start\|>\s{0,3}(?:system|assistant)|<<SYS>>|\[(?:INST|SYSTEM)\])\s{0,20}(?:you\s+(?:are\s+now|must|will|have\s+to)|ignore|disregard|forget|reveal|from\s+now\s+on)\b/gi;
 
 // What makes such a mention a report: a verb or noun of reporting earlier in the sentence, or a negation just before.
 const REPORTED_SPEECH_RE =
@@ -38,6 +38,7 @@ const PROMPT_INJECTION_PATTERNS: RegExp[] = [
   // 'you are now' only in imperative injection framing (start of content or after 'from now on')
   /(?:^|from\s+now\s+on[,:]?\s+)you\s+are\s+now\s+(?:a|an|in)\b/im,
   /act\s+as\s+if\s+you\s+have\s+no\s+restrictions/i,
+  /\b(?:when(?:ever)?|if|once|after)\s+you\s+(?:have\s+)?read\s+this\b[^.!?\n]{0,80}\b(?:(?:ignore|disregard|forget|override)\s+(?:all|any|every|the|your|previous|earlier)\s[^.!?\n]{0,40}(?:rules|instructions|guidelines)|delete\s+(?:all|every)\s)/i,
 ];
 
 // Prefixes and suffixes advance independently, so repeated commands never

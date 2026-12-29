@@ -546,15 +546,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         });
         return toTextResult(result);
       } catch (error) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: `Error: ${error instanceof Error ? error.message : String(error)}`,
-            },
-          ],
-        };
+        return toolErrorResult(error instanceof Error ? error.message : String(error));
       }
     }
   );
@@ -582,15 +574,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         });
         return toTextResult(result);
       } catch (error) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: `Error: ${error instanceof Error ? error.message : String(error)}`,
-            },
-          ],
-        };
+        return toolErrorResult(error instanceof Error ? error.message : String(error));
       }
     }
   );
@@ -821,7 +805,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     }
   );
 
-  if (toolMode === "hybrid") registerHybridTools(server, registered, apiKey);
+  const hybrid = toolMode === "hybrid" ? registerHybridTools(server, registered, apiKey) : undefined;
   const listed = toolMode === "hybrid"
     ? [...HYBRID_CLASSIC_TOOLS.map((name) => ({ ...MCP_TOOLS[name], description: hybridDescription(name) })), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
     : Object.values(MCP_TOOLS);
@@ -844,7 +828,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     try {
       const tool = registered.get(name);
       const input = inputs.get(name);
-      if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name} not found`);
+      if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name} not found${hybrid?.hiddenToolHint(name) ?? ""}`);
       const parsed = input.safeParse(args);
       if (!parsed.success) {
         throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
@@ -895,6 +879,7 @@ function registerHybridTools(server: McpServer, registered: Map<string, Register
     { title: execute.title, description: execute.description, inputSchema: execute.input, annotations: execute.annotations },
     async (args, extra) => hybrid.execute(args, extra.signal),
   );
+  return hybrid;
 }
 
 /**
@@ -1064,12 +1049,23 @@ app.delete("/mcp", (_req, res) => {
   });
 });
 
+/** True for valid JSON that is not an object, such as null or "x", which Express refuses like broken JSON. */
+function isJson(body: unknown): boolean {
+  try {
+    JSON.parse(String(body));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // A body that cannot be read (bad JSON, over 1 MB) gets a JSON-RPC error. Express would log it with the body.
 app.use(((error, _req, res, next) => {
   if (res.headersSent) return next(error);
   const status = Number(error?.status) || 500;
   const [code, message] =
     error?.type === "entity.too.large" ? [-32600, "The request is larger than 1 MB. Split it into smaller requests."]
+    : error?.type === "entity.parse.failed" && isJson(error.body) ? [-32600, "The request must be a JSON-RPC message object."]
     : status < 500 ? [-32700, "The request body is not valid JSON."]
     : [-32603, "Internal server error"];
   console.error(`[mcp] request failed: status=${status} type=${error?.type ?? error?.name ?? "unknown"}`);

@@ -8,6 +8,7 @@ import type { Id } from "../_generated/dataModel";
 import { internalMutation, internalQuery } from "../_generated/server";
 import { applyDashboardTotalsDelta } from "./dashboardTotals";
 import { checkKeyAndAccountWindows, type RateLimitResult } from "./httpAuth";
+import { withBothNumberForms } from "./localEmbeddings";
 import { MEMORY_TEXT_PAGE_SIZE } from "./recallEngine/limits";
 
 export const checkKeyAndAccountRateLimit = internalMutation({
@@ -112,6 +113,7 @@ export const searchMemoryTextIndexPage = internalQuery({
     knowledgeBaseId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    const query = withBothNumberForms(args.query);
     const pageSize = Math.min(MEMORY_TEXT_PAGE_SIZE, Math.max(1, Math.trunc(args.pageSize ?? MEMORY_TEXT_PAGE_SIZE)));
     const kbId = args.knowledgeBaseId
       ? (args.knowledgeBaseId as Id<"knowledgeBases">)
@@ -126,7 +128,7 @@ export const searchMemoryTextIndexPage = internalQuery({
       const page = await ctx.db
         .query("crystalMemories")
         .withSearchIndex(indexName, (q) => {
-          const scoped = q.search(field, args.query).eq("userId", args.userId).eq("archived", false);
+          const scoped = q.search(field, query).eq("userId", args.userId).eq("archived", false);
           return scoped.eq("knowledgeBaseId", kbId);
         })
         .paginate({ numItems: pageSize, cursor: args.cursor ?? null });

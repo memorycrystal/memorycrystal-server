@@ -65,3 +65,27 @@ export function readsAsUpdateOf(newer: DatedText, older: DatedText): boolean {
   const olderWords = subjectWords(older.text);
   return olderWords.size >= 3 && share(olderWords, newerWords) >= SAME_SUBJECT;
 }
+
+/** Words that are often the value that changed, not the subject. */
+const VALUE_WORD = /\d|^(?:mon|tues|wednes|thurs|fri|satur|sun)day$|^(?:january|february|march|april|may|june|july|august|september|october|november|december)$/;
+
+/** True when each title names something that the other memory never mentions: cats and dogs, garage and cellar. */
+function nameDifferentSubjects(a: DatedText, b: DatedText): boolean {
+  const namesItsOwn = (one: DatedText, other: DatedText) => {
+    const known = subjectWords(`${other.title} ${other.text}`);
+    return [...subjectWords(one.title)].some((word) => !VALUE_WORD.test(word) && !known.has(word));
+  };
+  return namesItsOwn(a, b) && namesItsOwn(b, a);
+}
+
+/** True when `newer` can stand in for `older` in an answer: an update of it that is about the same subject. */
+export function replacesInRecall(newer: DatedText, older: DatedText): boolean {
+  return readsAsUpdateOf(newer, older) && !nameDifferentSubjects(newer, older);
+}
+
+/** True when both titles name the same subject, in any order and apart from words such as "new" and "updated". */
+export function sameTitleSubject(a: DatedText, b: DatedText): boolean {
+  const left = subjectWords(a.title);
+  const right = subjectWords(b.title);
+  return left.size > 0 && left.size === right.size && [...left].every((word) => right.has(word));
+}

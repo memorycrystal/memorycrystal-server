@@ -15,3 +15,5 @@ services:
     envVars:
       - key: MEMORY_CRYSTAL_API_KEY # the key your AI apps send; treat it like a password
         generateValue: true
+      # To list four tools instead of 24, add CRYSTAL_TOOL_MODE with the value hybrid in the dashboard.
+      # See https://docs.memorycrystal.ai/integrations/tool-modes

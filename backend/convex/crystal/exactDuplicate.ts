@@ -1,5 +1,12 @@
 import { agentStampKey } from "./agentStamp";
 import { statesDistinctFact } from "./distinctFacts";
+import { getMemoryProjectId } from "./recallEngine/sourceRole";
+
+/** True when recall from `projectId` can find the memory: it belongs to that project or to none. */
+export function inProjectOf(memory: { metadata?: string }, projectId: string | undefined): boolean {
+  const own = getMemoryProjectId(memory);
+  return !own || own === projectId;
+}
 
 /**
  * First active row in index order (oldest first) whose stamp key equals the
@@ -17,8 +24,11 @@ export async function findSameStampExactDuplicate(
     content: string;
     channel: string | undefined;
     stampKey: string | null;
+    /** The new memory's metadata, on the paths that store a project there. */
+    metadata?: string;
   },
 ) {
+  const projectId = getMemoryProjectId({ metadata: args.metadata });
   const matches = ctx.db
     .query("crystalMemories")
     .withIndex("by_user_content_hash_channel", (q: any) =>
@@ -32,6 +42,8 @@ export async function findSameStampExactDuplicate(
     if (
       !doc.knowledgeBaseId &&
       agentStampKey(doc.metadata) === args.stampKey &&
+      // A memory of another project is not found from this one, so the same text there is not a copy.
+      (args.metadata === undefined || inProjectOf(doc, projectId)) &&
       !statesDistinctFact({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
     ) return doc;
   }

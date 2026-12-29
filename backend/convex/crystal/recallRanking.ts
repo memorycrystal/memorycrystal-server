@@ -1,7 +1,7 @@
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
-import { readsAsUpdateOf } from "./factUpdates";
+import { replacesInRecall, sameTitleSubject } from "./factUpdates";
 import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
 import { scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
@@ -1101,6 +1101,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
   const vectorWeight = tuning?.vectorWeight ?? RECALL_V2_CALIBRATION.vectorWeight;
   const lexicalWeight = tuning?.lexicalWeight ?? RECALL_V2_CALIBRATION.lexicalWeight;
   const lexicalSupportMinimum = tuning?.lexicalSupportMinimum ?? RECALL_V2_CALIBRATION.lexicalSupportMinimum;
+  const vectorFloor = tuning?.vectorFloor ?? RECALL_V2_CALIBRATION.vectorFloor;
   const vectorGapFloor = tuning?.vectorGapLimit === undefined ? -Infinity
     : eligibleCandidates.reduce((best, candidate) => Math.max(best, rankedVectorScore(candidate)), 0) -
       tuning.vectorGapLimit;
@@ -1133,7 +1134,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     if (relevance < RECALL_V2_CALIBRATION.relevanceFloor) continue;
     const lexicalSupport = textMatchScore > lexicalSupportMinimum ||
       identifierMatch || decisiveIdentifierMatch || exactPhraseMatch;
-    if (!lexicalSupport && vectorScore < RECALL_V2_CALIBRATION.vectorFloor) {
+    if (!lexicalSupport && vectorScore < vectorFloor) {
       if (counts) counts.belowVectorFloor += 1;
       continue;
     }
@@ -1262,7 +1263,8 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     for (const laneCandidates of topicCandidatesByLane) {
       for (let left = 0; left < laneCandidates.length; left += 1) {
         for (let right = left + 1; right < laneCandidates.length; right += 1) {
-          if (sameTopic(laneCandidates[left], laneCandidates[right])) {
+          if (sameTopic(laneCandidates[left], laneCandidates[right]) && (tuning?.updateGapLimit === undefined ||
+            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], now))) {
             union(laneCandidates[left].index, laneCandidates[right].index);
           }
         }
@@ -1339,6 +1341,15 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
 /** How many of the best candidates are compared with each other to find updates. */
 const UPDATE_PAIR_LIMIT = 20;
 
+const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title, text: candidate.topicText ?? candidate.content });
+
+/** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
+function versionsOfOneFact(a: RecallRankingCandidate, b: RecallRankingCandidate, now: number): boolean {
+  if (sameTitleSubject(textOf(a), textOf(b))) return true;
+  const [older, newer] = (a.createdAt ?? now) <= (b.createdAt ?? now) ? [a, b] : [b, a];
+  return replacesInRecall(textOf(newer), textOf(older));
+}
+
 /**
  * Puts a memory that reads as an update of an older one directly above it, and marks the older one. The question often
  * repeats the older wording, so the older memory scores higher on its own. Only a close pair changes places.
@@ -1348,11 +1359,10 @@ function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], 
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
     .sort((left, right) => (left.createdAt ?? now) - (right.createdAt ?? now));
-  const textOf = (candidate: V2Scored<T>) => ({ title: candidate.title, text: candidate.topicText ?? candidate.content });
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
       if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "")) continue;
-      if (older.rankScore - newer.rankScore > gapLimit || !readsAsUpdateOf(textOf(newer), textOf(older))) continue;
+      if (older.rankScore - newer.rankScore > gapLimit || !replacesInRecall(textOf(newer), textOf(older))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
       if (newer.rankScore > older.rankScore) continue;
       newer.rankScore = older.rankScore + 0.001;

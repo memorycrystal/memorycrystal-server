@@ -228,7 +228,7 @@ interface KnowledgeBaseQueryResult {
 }
 type CheckpointArgs = {
   /** create (default) or list */ mode?: "create" | "list";
-  /** Checkpoint label/summary */ label?: string;
+  /** Short name for the checkpoint. Required unless mode is list */ label?: string;
   /** Longer description */ description?: string;
   /** Memory ids included in the checkpoint */ memoryIds?: string[];
   /** Session id to attach */ sessionId?: string;
@@ -240,7 +240,7 @@ type CheckpointArgs = {
   /** Channel identifier */ channel?: string;
 };
 interface CrystalMethods {
-  /** Create a manual Memory Crystal checkpoint only when the user explicitly asks for a checkpoint or backup, or list checkpoints when mode is list. Checkpoints are bounded durable-memory backups. The backend currently ignores createdBy and semanticSummary. Classic tool: crystal_checkpoint. */
+  /** Create a manual Memory Crystal checkpoint only when the user explicitly asks for a checkpoint or backup, or list checkpoints when mode is list. Creating one needs a label. Checkpoints are bounded durable-memory backups. The backend currently ignores createdBy and semanticSummary. Classic tool: crystal_checkpoint. */
   checkpoint(args?: CheckpointArgs): Promise<CheckpointResult>;
 }
 type CreateKnowledgeBaseArgs = {
@@ -277,10 +277,10 @@ interface CrystalMethods {
   health(args?: HealthArgs): Promise<HealthResult>;
 }
 type ListKnowledgeBaseMemoriesArgs = {
-  knowledgeBaseId?: string;
-  knowledgeBaseName?: string;
-  /** (min 1, max 200, default 100) */ limit?: number;
-  cursor?: string;
+  /** Knowledge base id. Give this or knowledgeBaseName */ knowledgeBaseId?: string;
+  /** Exact knowledge base name, used when knowledgeBaseId is omitted */ knowledgeBaseName?: string;
+  /** Memories per page (min 1, max 200, default 100) */ limit?: number;
+  /** continueCursor of the previous page; omit it for the first page */ cursor?: string;
 };
 interface CrystalMethods {
   /** List a bounded page of memories in an owned knowledge base with real cursor pagination. Pass the previous response's continueCursor to fetch the next page until isDone is true. Classic tool: crystal_list_knowledge_base_memories. */
@@ -332,7 +332,7 @@ type RecallArgs = {
   /** Maximum message matches (0 disables them; default 3, maximum 10) (min 0, max 10) */ messageLimit?: number;
   /** Current capture turn id; a matching user message within the own-prompt suppression window is excluded */ turnId?: string;
   /** Widen the own-prompt echo suppression window in milliseconds; its effective default is at least 120 seconds, with a backend maximum of 24 hours (min 0) */ excludeRecentMessagesMs?: number;
-  /** Filter recall to a channel or peer scope */ channel?: string;
+  /** Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
   /** Project store ID for repo-scoped recall */ projectId?: string;
@@ -340,7 +340,7 @@ type RecallArgs = {
   /** Opt-in. When true and a sessionKey is supplied, restrict recall to memories from that session. Off by default. */ scopeToSession?: boolean;
 };
 interface CrystalMethods {
-  /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
+  /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: prefer that one. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
   recall(args: RecallArgs): Promise<RecallResult>;
 }
 type RecentArgs = {
@@ -367,13 +367,13 @@ type RememberArgs = {
   /** Confidence score 0-1 (min 0, max 1) */ confidence?: number;
   /** Emotional valence -1 to 1 (min -1, max 1) */ valence?: number;
   /** Arousal level 0-1 (min 0, max 1) */ arousal?: number;
-  /** Channel identifier */ channel?: string;
+  /** Channel or peer scope. A memory saved with a channel is found only by calls that pass the same channel; leave it out to find the memory everywhere */ channel?: string;
   /** Agent/profile identifier to store in metadata */ agentId?: string;
   /** Project store ID for repo-scoped memory */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
-  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
+  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
   remember(args: RememberArgs): Promise<RememberResult>;
 }
 type SearchMessagesArgs = {
@@ -421,7 +421,7 @@ type WhatDoIKnowArgs = {
   /** Maximum results (min 1, max 20) */ limit?: number;
   /** Filter by stores */ stores?: ("sensory" | "episodic" | "semantic" | "procedural" | "prospective")[];
   /** Filter by tags */ tags?: string[];
-  /** Filter recall to a channel or peer scope */ channel?: string;
+  /** Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
   /** Project store ID for repo-scoped recall */ projectId?: string;

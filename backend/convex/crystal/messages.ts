@@ -41,7 +41,8 @@ import {
 } from "./channelScope";
 
 const DEFAULT_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
-const MAX_CONTENT_LENGTH = 8000; // truncate very long messages
+/** Longer messages are cut to this many characters when they are stored. */
+export const MAX_MESSAGE_LENGTH = 8000;
 const RECALLED_CONTEXT_OPEN = "<recalled_context>";
 const RECALLED_CONTEXT_TAG_RE = /<\/?recalled_context>/g;
 const CLEANUP_METADATA_PREFIX = "recalled_context_cleanup:";
@@ -68,8 +69,8 @@ const roleEnum = v.union(
 );
 
 const truncateContent = (content: string): string =>
-  content.length > MAX_CONTENT_LENGTH
-    ? content.slice(0, MAX_CONTENT_LENGTH)
+  content.length > MAX_MESSAGE_LENGTH
+    ? content.slice(0, MAX_MESSAGE_LENGTH)
     : content;
 
 export const normalizeMessageContentForHash = normalizeContentForHash;
@@ -619,7 +620,7 @@ export type RecallMessagePage = {
  * fields, and a row whose identifiers exceed the caps is returned as a stub that is never visible. The worst page is
  * 200 rows of about 30 KB, far below the limit, whatever is stored.
  */
-export const RECALL_CANDIDATE_CONTENT_MAX = MAX_CONTENT_LENGTH;
+export const RECALL_CANDIDATE_CONTENT_MAX = MAX_MESSAGE_LENGTH;
 export const RECALL_CANDIDATE_ID_MAX = 512;       // channel and sessionKey
 export const RECALL_CANDIDATE_TURN_MAX = 128;     // turnId
 export const RECALL_CANDIDATE_PROJECT_MAX = 256;  // metadata.projectId and metadata.repoSlug

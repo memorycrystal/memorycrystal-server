@@ -48,6 +48,12 @@ docker run -d --name memory-crystal --restart unless-stopped --stop-timeout 30 \
   -e MEMORY_CRYSTAL_API_KEY="$(openssl rand -hex 32)" memory-crystal
 ```
 
+The command creates the key. To read it back, run this where nobody else sees your screen, because it prints the key:
+
+```bash
+docker exec memory-crystal printenv MEMORY_CRYSTAL_API_KEY
+```
+
 Put HTTPS in front of it before you use it from another computer: the key travels with every request.
 
 ## Connect your apps
@@ -67,10 +73,10 @@ Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYS
 ## Good to know
 
 - **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory is then read in short parts, so that a detail near its end is found too. That takes up to about a minute for the longest ones.
-- **Speed.** On one core, a new recall takes 0.4 to 0.7 seconds and a repeated one 0.2 to 0.5 seconds, network included. Recalls sent at the same moment share the processor: four at once take 1.4 to 2.5 seconds each on Render's 1 CPU plan. Choose two or more cores if many agents work at once.
+- **Speed.** On one core, a new recall takes 0.4 to 0.7 seconds and a repeated one 0.2 to 0.5 seconds, network included. Recalls sent at the same moment share the processor: four at once take 1.5 to 3 seconds each on Render's 1 CPU plan. Choose two or more cores if many agents work at once.
 - **After a crash or a forced stop,** stored memories are safe. One that the model had not read yet appears in recall within about a minute of the restart.
 - **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (hidden characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
-- **Repeats are merged.** Saving the same title and text again returns the existing memory. A shorter restatement that adds nothing to an older memory is archived under it. Different facts, numbers, dates and names are kept apart.
+- **Repeats are merged.** Saving the same title and text again returns the existing memory. So does text that differs only in filler words, capitals or punctuation: the copy is archived under the older memory. Shorter or reworded versions, different facts, numbers, dates and names are kept apart.
 
 ## Keep it safe
 
@@ -82,7 +88,21 @@ Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYS
 
 ## Update
 
-Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. On its next start the server updates the database schema and keeps your memories. Take a backup first. Going back to an older version after an update is not supported.
+Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. With Docker, keep the key and replace the container on the same volume:
+
+```bash
+git pull
+docker build -t memory-crystal .
+MEMORY_CRYSTAL_API_KEY="$(docker exec memory-crystal printenv MEMORY_CRYSTAL_API_KEY)"
+docker stop memory-crystal && docker rm memory-crystal
+docker run -d --name memory-crystal --restart unless-stopped --stop-timeout 30 \
+  -p 127.0.0.1:8080:8080 -v memory-crystal:/data \
+  -e MEMORY_CRYSTAL_API_KEY="$MEMORY_CRYSTAL_API_KEY" memory-crystal
+```
+
+If you set `CRYSTAL_TOOL_MODE` or another variable, add it to the last command again.
+
+On its next start the server updates the database schema and keeps your memories. Take a backup first. Going back to an older version after an update is not supported.
 
 ## What is not included yet
 

@@ -68,6 +68,8 @@ export type VectorScoreScale = Readonly<{ fromLow: number; fromHigh: number; toL
 export type LocalRecallTuning = Readonly<{
   /** rankRecallV2Candidates drops a candidate without strong lexical support this far below the best vector score. */
   vectorGapLimit?: number;
+  /** The least (scaled) vector score of a candidate without lexical support; the hosted floor when absent. */
+  vectorFloor?: number;
   /** Applied to every vector score before ranking. */
   vectorScale?: VectorScoreScale;
   /** Applied to knowledge base query scores, whose scorer has its own relevance floor. */
@@ -81,6 +83,8 @@ export type LocalRecallTuning = Readonly<{
    * of a long memory, so a name further down is found by its words alone.
    */
   allTermsRelevance?: number;
+  /** "18400" and "18,400" are the same number: text search looks for both, and word matching reads them as one. */
+  joinThousands?: true;
   /** An update that ranks at most this far below the memory it updates is placed above it. */
   updateGapLimit?: number;
   /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
@@ -107,17 +111,20 @@ const GEMMA_TASK_PREFIXES: TaskPrefixes = { document: "title: none | text: ", qu
  * 0.75, unrelated ones under 0.25 and near-topic ones up to 0.53. The scale moves that range onto the hosted floor.
  * The vector signal then separates memories better than shared words do, so words count for less, and a single shared
  * common word no longer keeps a candidate. Chosen on one set and confirmed on another that was not used for tuning
- * (first result right: 0.92, against 0.72 for nomic-embed-text under the previous rules).
+ * (first result right: 0.92, against 0.72 for nomic-embed-text under the previous rules). The floor and the gap are the
+ * tightest pair that kept every right answer on the tuning set; they removed a quarter of the unrelated results.
  */
 const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   vectorScale: { fromLow: 0.25, fromHigh: 0.75, toLow: 0.60, toHigh: 0.95 },
   knowledgeBaseVectorScale: { fromLow: 0.20, fromHigh: 0.75, toLow: 0.35, toHigh: 0.95 },
-  vectorGapLimit: 0.20,
+  vectorFloor: 0.61,
+  vectorGapLimit: 0.17,
   vectorWeight: 0.90,
   lexicalWeight: 0.10,
   lexicalSupportMinimum: 0.39,
   strongVectorAlone: 0.81,
   allTermsRelevance: 0.45,
+  joinThousands: true,
   updateGapLimit: 0.25,
 };
 
@@ -129,6 +136,22 @@ export function localRecallTuning(): LocalRecallTuning | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** "1,250,000" as "1250000". A comma between other digit groups stays. */
+export function joinThousands(text: string): string {
+  return text.replace(/(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,]*\d)/g, (number) => number.replaceAll(",", ""));
+}
+
+/**
+ * The query for a text index with the other spelling of each number in front. The index splits "18,400" into two words,
+ * so it does not know it as "18400". It reads 16 words and completes the last one, so a long query stays as it is.
+ */
+export function withBothNumberForms(query: string): string {
+  if (!localRecallTuning()?.joinThousands || !/\d{4}|\d,\d{3}/.test(query) || query.trim().split(/\s+/).length > 10) return query;
+  const other = [...query.matchAll(/(?<![\d.,])(?:\d{4,12}|\d{1,3}(?:,\d{3})+)(?![\d,]*\d)/g)].slice(0, 2).map(([number]) =>
+    number.includes(",") ? joinThousands(number) : number.replace(/\B(?=(?:\d{3})+$)/g, ","));
+  return other.length ? `${other.join(" ")} ${query}` : query;
 }
 
 /** A vector score on the scale's target range, within 0 to 1. Zero means "no vector score" and stays zero. */

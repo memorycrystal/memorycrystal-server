@@ -3,6 +3,7 @@
  * This module deliberately has no I/O; callers may pass ticket prefixes to
  * analyzeQuery or configure the account-independent default at startup.
  */
+import { joinThousands, localRecallTuning } from "../localEmbeddings";
 import { PR_PATTERNS, ticketPattern } from "./identifierPatterns";
 
 export const STOPWORDS = new Set([
@@ -51,6 +52,8 @@ export interface AnalyzedQuery {
   shas: string[];
   urls: string[];
   semvers: string[];
+  /** Local models only: "18,400" and "18400" are one word (LocalRecallTuning.joinThousands). */
+  joinThousands?: true;
 }
 
 export interface QueryMatchSignals {
@@ -163,7 +166,8 @@ export function analyzeQuery(
   options?: { ticketPrefixes?: readonly string[] },
 ): AnalyzedQuery {
   const normalized = normalizeQueryText(query);
-  const tokens = tokenize(normalized);
+  const joined = localRecallTuning()?.joinThousands;
+  const tokens = tokenize(joined ? joinThousands(normalized) : normalized);
   // Later distinct terms do not contribute to lexical coverage or the phrase.
   const informativeTerms = informativeQueryTerms(tokens);
   const phrase = informativeTerms.join(" ");
@@ -177,6 +181,7 @@ export function analyzeQuery(
     shas: extractShas(normalized),
     urls: extractUrls(normalized),
     semvers: extractSemvers(normalized),
+    ...(joined ? { joinThousands: true as const } : {}),
   };
 }
 
@@ -310,9 +315,11 @@ export function scoreQueryMatch(
   fullText: string,
   tags: string[] = [],
 ): QueryMatchSignals {
-  const titleText = normalizeQueryText(title);
-  const bodyText = normalizeQueryText(fullText);
-  const tagText = normalizeQueryText(tags.join(" "));
+  const normalize = (text: string) =>
+    analyzed.joinThousands ? joinThousands(normalizeQueryText(text)) : normalizeQueryText(text);
+  const titleText = normalize(title);
+  const bodyText = normalize(fullText);
+  const tagText = normalize(tags.join(" "));
   const allText = `${titleText} ${bodyText} ${tagText}`.trim();
   const titleIndex: IndexedText = { text: titleText };
   const bodyIndex: IndexedText = { text: bodyText };

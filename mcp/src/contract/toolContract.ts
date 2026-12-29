@@ -13,6 +13,8 @@ export const RECALL_ASSET_CONTENT_MAX = 300;
 const SECRET_KEY_NAME = String.raw`(?!(?:[A-Za-z0-9_-]{0,64}token[A-Za-z0-9_-]{0,64}count[A-Za-z0-9_-]{0,64})\b)(?:[A-Za-z0-9_-]{0,64}(?:api[_-]?key|apiKey|token|access[_-]?token|accessToken|refresh[_-]?token|refreshToken|id[_-]?token|idToken|auth[_-]?token|authToken|secret|client[_-]?secret|clientSecret|password|passwd|private[_-]?key|privateKey)[A-Za-z0-9_-]{0,64})`;
 
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/-{5}BEGIN [A-Z ]{0,40}PRIVATE KEY-{5}[\s\S]*?(?:-{5}END [A-Z ]{0,40}PRIVATE KEY-{5}|$)/g, "[REDACTED_PRIVATE_KEY]"],
+  [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "[REDACTED_AWS_KEY]"],
   [/Bearer\s+[A-Za-z0-9+/_=.-]{8,}/gi, "Bearer [REDACTED]"],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{10,}\b/g, "sk-[REDACTED]"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "github_pat_[REDACTED]"],
@@ -20,7 +22,7 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]"],
   [new RegExp(`([?&]${SECRET_KEY_NAME}=)[^&\\s]+`, "gi"), "$1[REDACTED]"],
   [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^"',\\s}\\n]+)`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:\\s*)(?:"[^"]*"|'[^']*'|[^,}\\n]+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+)`, "gi"), "$1[REDACTED]"],
 ];
 
 const memoryStores = ["sensory", "episodic", "semantic", "procedural", "prospective"] as const;
@@ -162,8 +164,12 @@ export function trimRememberResponse<T>(response: T): T {
   return { ...record, relatedExisting: related } as T;
 }
 
+// Clients use these to decide which calls need the user's approval.
+const READS = { readOnlyHint: true, openWorldHint: false };
+const ADDS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+
 const scopeFields = {
-  channel: z.string().optional().describe("Filter recall to a channel or peer scope"),
+  channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included"),
   sessionKey: z.string().optional().describe("Session key for transcript-aware recall"),
   agentId: z.string().optional().describe("Agent identifier for scoped KB visibility and source-role ranking"),
   projectId: z.string().optional().describe("Project store ID for repo-scoped recall"),
@@ -173,9 +179,10 @@ const scopeFields = {
 export const crystal_recall: ToolContract = {
   name: "crystal_recall",
   title: "Recall memories",
-  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
+  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: prefer that one. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
+  annotations: READS,
   input: {
     query: z.string().min(1).describe("Search query"),
     mode: z.enum(recallModes).optional().describe(
@@ -199,9 +206,10 @@ export const crystal_recall: ToolContract = {
 export const crystal_remember: ToolContract = {
   name: "crystal_remember",
   title: "Remember",
-  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
+  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
   route: { method: "POST", path: "/api/mcp/capture" },
   trimmer: "trimRememberResponse",
+  annotations: ADDS,
   input: {
     title: z.string().min(5).max(80).describe("Short descriptive title"),
     content: z.string().max(50000).describe("Memory content, at most 50,000 characters"),
@@ -211,7 +219,7 @@ export const crystal_remember: ToolContract = {
     confidence: z.number().min(0).max(1).optional().describe("Confidence score 0-1"),
     valence: z.number().min(-1).max(1).optional().describe("Emotional valence -1 to 1"),
     arousal: z.number().min(0).max(1).optional().describe("Arousal level 0-1"),
-    channel: z.string().optional().describe("Channel identifier"),
+    channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is found only by calls that pass the same channel; leave it out to find the memory everywhere"),
     agentId: z.string().optional().describe("Agent/profile identifier to store in metadata"),
     projectId: z.string().optional().describe("Project store ID for repo-scoped memory"),
     repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
@@ -285,6 +293,7 @@ export const crystal_recent: ToolContract = {
   description: "Fetch the most recent short-term messages, optionally bounded to a time window (sinceMs/fromMs/toMs epoch ms or startDate/endDate ISO) and scoped to a channel. Use crystal_search_messages when the question is lexical relevance rather than recency.",
   route: { method: "POST", path: "/api/mcp/recent-messages" },
   trimmer: "trimMessage",
+  annotations: READS,
   input: {
     limit: z.number().int().min(1).max(100).optional().meta({ default: 20 }).describe("Maximum messages"),
     channel: z.string().optional().describe("Filter by channel"),
@@ -304,6 +313,7 @@ export const crystal_search_messages: ToolContract = {
   description: "Lexical search over retained short-term messages. It does not embed the query. Scope with channel and sessionKey, bound a window with sinceMs, fromMs, toMs, startDate, or endDate, and page with offset (response.pagination.hasMore/nextOffset). Never assume the first page is complete; walk all pages before asserting a date range is empty. It is not graph-ranked broad recall.",
   route: { method: "POST", path: "/api/mcp/search-messages" },
   trimmer: "trimMessage",
+  annotations: READS,
   input: {
     query: z.string().min(1).describe("Search query"),
     limit: z.number().int().min(1).max(100).optional().meta({ default: 10 }).describe("Maximum results"),
@@ -324,6 +334,7 @@ export const crystal_what_do_i_know: ToolContract = {
   description: "Broad bounded topic scan over durable Memory Crystal memories. Use for planning context; use KB query for named reference corpora.",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
+  annotations: READS,
   input: {
     topic: z.string().min(3).describe("Topic to scan"),
     limit: z.number().int().min(1).max(20).optional().describe("Maximum results"),
@@ -339,6 +350,7 @@ export const crystal_why_did_we: ToolContract = {
   description: "Decision archaeology across Memory Crystal decision memories.",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
+  annotations: READS,
   input: {
     decision: z.string().min(3).describe("The decision to investigate"),
     limit: z.number().int().min(1).max(20).optional().describe("Maximum results"),
@@ -353,7 +365,7 @@ export const crystal_why_did_we: ToolContract = {
 export const crystal_forget: ToolContract = {
   name: "crystal_forget",
   title: "Forget memory",
-  description: "Archive or permanently delete a memory. Use archive (permanent=false, the default) to soft-delete so the memory can be recovered. Use permanent=true only when you are certain the memory should be irretrievably deleted.",
+  description: "Archive or permanently delete a memory. Use archive (permanent=false, the default) to take it out of recall; it stays readable by its ID, but no tool puts it back. Use permanent=true only when you are certain the memory should be irretrievably deleted.",
   route: { method: "POST", path: "/api/mcp/forget" },
   trimmer: "none",
   annotations: { destructiveHint: true, readOnlyHint: false },
@@ -372,6 +384,7 @@ export const crystal_stats: ToolContract = {
   description: "Get Memory Crystal usage statistics: store counts, archive count, and account identity. This is not the liveness check; use crystal_health for that. channel is accepted and forwarded; the statistics are account-wide.",
   route: { method: "GET", path: "/api/mcp/stats" },
   trimmer: "none",
+  annotations: READS,
   input: {
     channel: z.string().optional().describe("Accepted and forwarded. Statistics stay account-wide."),
   },
@@ -380,12 +393,13 @@ export const crystal_stats: ToolContract = {
 export const crystal_checkpoint: ToolContract = {
   name: "crystal_checkpoint",
   title: "Create checkpoint",
-  description: "Create a manual Memory Crystal checkpoint only when the user explicitly asks for a checkpoint or backup, or list checkpoints when mode is list. Checkpoints are bounded durable-memory backups. The backend currently ignores createdBy and semanticSummary.",
+  description: "Create a manual Memory Crystal checkpoint only when the user explicitly asks for a checkpoint or backup, or list checkpoints when mode is list. Creating one needs a label. Checkpoints are bounded durable-memory backups. The backend currently ignores createdBy and semanticSummary.",
   route: { method: "POST", path: "/api/mcp/checkpoint" },
   trimmer: "none",
+  annotations: ADDS,
   input: {
     mode: z.enum(["create", "list"]).optional().describe("create (default) or list"),
-    label: z.string().optional().describe("Checkpoint label/summary"),
+    label: z.string().optional().describe("Short name for the checkpoint. Required unless mode is list"),
     description: z.string().optional().describe("Longer description"),
     memoryIds: z.array(z.string()).optional().describe("Memory ids included in the checkpoint"),
     sessionId: z.string().optional().describe("Session id to attach"),
@@ -404,6 +418,7 @@ export const crystal_wake: ToolContract = {
   description: "Get an opening briefing for the current memory session.",
   route: { method: "POST", path: "/api/mcp/wake" },
   trimmer: "trimWake",
+  annotations: READS,
   input: {
     channel: z.string().optional().describe("Channel identifier"),
     agentId: z.string().optional().describe("Agent identifier for scoped KB visibility"),
@@ -416,6 +431,7 @@ export const crystal_preflight: ToolContract = {
   description: "ALWAYS call this before any config change, API write, file deletion, external message send, or production system modification. Bounded recall of scoped rules, lessons, and past decisions. Pass projectId/repoSlug for repo-specific work.",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
+  annotations: READS,
   input: {
     action: z.string().min(3).describe("Description of the action you are about to take"),
     limit: z.number().int().min(1).max(20).optional().describe("Maximum results"),
@@ -433,6 +449,7 @@ export const crystal_trace: ToolContract = {
   description: "Trace a memory back to its source conversation. Returns the conversation snapshot that created this memory.",
   route: { method: "POST", path: "/api/mcp/trace" },
   trimmer: "none",
+  annotations: READS,
   input: {
     memoryId: z.string().min(1).describe("The memory ID to trace"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
@@ -446,6 +463,7 @@ export const crystal_get_memory: ToolContract = {
   description: "Fetch a memory's full text. Use after crystal_recall returns a result flagged truncated to read the complete memory.",
   route: { method: "POST", path: "/api/mcp/memory" },
   trimmer: "none",
+  annotations: READS,
   input: {
     memoryId: z.string().min(1).describe("The memory ID to fetch"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
@@ -461,6 +479,7 @@ export const crystal_create_knowledge_base: ToolContract = {
   description: "Create a Memory Crystal knowledge base for reference material. Set sourceRole for canonical references, voice/style corpora, persona guardrails, or client context.",
   route: { method: "POST", path: "/api/knowledge-bases" },
   trimmer: "none",
+  annotations: ADDS,
   input: {
     name: z.string().describe("Knowledge base name"),
     description: z.string().optional().describe("Optional knowledge base description"),
@@ -480,6 +499,7 @@ export const crystal_list_knowledge_bases: ToolContract = {
   description: "List available Memory Crystal knowledge bases, including scoped collections. Empty results can reflect agent/scope/peer-policy visibility, not just missing rows.",
   route: { method: "GET", path: "/api/knowledge-bases" },
   trimmer: "none",
+  annotations: READS,
   input: {
     includeInactive: z.boolean().optional().meta({ default: false }).describe("Include inactive knowledge bases"),
     scope: z.string().optional().describe("Optional scope filter"),
@@ -494,11 +514,12 @@ export const crystal_list_knowledge_base_memories: ToolContract = {
   description: "List a bounded page of memories in an owned knowledge base with real cursor pagination. Pass the previous response's continueCursor to fetch the next page until isDone is true.",
   route: { method: "GET", path: "/api/knowledge-bases/:id/memories" },
   trimmer: "none",
+  annotations: READS,
   input: {
-    knowledgeBaseId: z.string().optional(),
-    knowledgeBaseName: z.string().optional(),
-    limit: z.number().int().min(1).max(200).optional().meta({ default: 100 }),
-    cursor: z.string().optional(),
+    knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
+    knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
+    limit: z.number().int().min(1).max(200).optional().meta({ default: 100 }).describe("Memories per page"),
+    cursor: z.string().optional().describe("continueCursor of the previous page; omit it for the first page"),
   },
 };
 
@@ -510,8 +531,8 @@ export const crystal_empty_knowledge_base: ToolContract = {
   trimmer: "none",
   annotations: { destructiveHint: true, readOnlyHint: false },
   input: {
-    knowledgeBaseId: z.string().optional(),
-    knowledgeBaseName: z.string().optional(),
+    knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
+    knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
   },
 };
 
@@ -523,8 +544,8 @@ export const crystal_delete_knowledge_base: ToolContract = {
   trimmer: "none",
   annotations: { destructiveHint: true, readOnlyHint: false },
   input: {
-    knowledgeBaseId: z.string().optional(),
-    knowledgeBaseName: z.string().optional(),
+    knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
+    knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
   },
 };
 
@@ -537,7 +558,7 @@ export const crystal_set_knowledge_base_access: ToolContract = {
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name"),
-    action: z.enum(["add", "remove", "set", "open"]),
+    action: z.enum(["add", "remove", "set", "open"]).describe("add or remove one agent, set the exact list of agents, or open the knowledge base to every agent"),
     agentId: z.string().optional().describe("Agent to add/remove; defaults from configured identity or channel"),
     agentIds: z.array(z.string()).optional().describe("Exact allowlist for action=set; [] closes the KB"),
     channel: z.string().optional().describe("Channel used to derive the current agent identity"),
@@ -550,6 +571,7 @@ export const crystal_query_knowledge_base: ToolContract = {
   description: "Search a specific Memory Crystal knowledge base. Use this for named reference/manual/voice-guide queries instead of broad recall.",
   route: { method: "POST", path: "/api/knowledge-bases/:id/query" },
   trimmer: "none",
+  annotations: READS,
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name"),
@@ -563,26 +585,27 @@ export const crystal_query_knowledge_base: ToolContract = {
 export const crystal_import_knowledge: ToolContract = {
   name: "crystal_import_knowledge",
   title: "Import knowledge",
-  description: "Import reference chunks into a specific Memory Crystal knowledge base. A chunk dedupeKey upserts: re-importing the same key replaces that chunk instead of appending a duplicate. On a missing named base, stdio creates it using the supplied metadata; hosted resolves existing bases only and returns an error.",
+  description: "Import reference chunks into a specific Memory Crystal knowledge base. A chunk dedupeKey upserts: re-importing the same key replaces that chunk instead of appending a duplicate. The knowledge base must exist: create it with crystal_create_knowledge_base first. Only the npm (stdio) server creates a missing named base by itself.",
   route: { method: "POST", path: "/api/knowledge-bases/:id/import" },
   trimmer: "none",
+  annotations: ADDS,
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id"),
     knowledgeBaseName: z.string().optional().describe("Knowledge base name, resolved when id is omitted"),
     description: z.string().optional().describe("Optional import description"),
-    sourceType: z.string().optional(),
-    sourceRole: z.string().optional(),
-    agentIds: z.array(z.string()).optional(),
-    scope: z.string().optional(),
+    sourceType: z.string().optional().describe("Kind of source, e.g. manual or transcript"),
+    sourceRole: z.string().optional().describe("Role of the source, e.g. canonical_reference, voice_style, client_context"),
+    agentIds: z.array(z.string()).optional().describe("Agents allowed to use a base this call creates (npm server only)"),
+    scope: z.string().optional().describe("Tenant or agent group of a base this call creates (npm server only)"),
     chunks: z.array(z.object({
       content: z.string().describe("Chunk content"),
       dedupeKey: z.string().optional().describe("Stable upsert key within this knowledge base"),
       metadata: z.object({
-        title: z.string().optional(),
-        sourceUrl: z.string().optional(),
-        chunkIndex: z.number().optional(),
-        totalChunks: z.number().optional(),
-        sourceType: z.string().optional(),
+        title: z.string().optional().describe("Title of the chunk"),
+        sourceUrl: z.string().optional().describe("Where the text came from"),
+        chunkIndex: z.number().optional().describe("Position of the chunk in its document, from 0"),
+        totalChunks: z.number().optional().describe("Number of chunks in the document"),
+        sourceType: z.string().optional().describe("Kind of source"),
       }).optional(),
     })).describe("Knowledge chunks to import"),
   },
@@ -594,6 +617,7 @@ export const crystal_health: ToolContract = {
   description: "Check authenticated liveness and the reported build identity. Provider and vector readiness may be unknown; no memory scan or hygiene worklist is performed.",
   route: { method: "POST", path: "/api/mcp/health" },
   trimmer: "none",
+  annotations: READS,
   input: {
     limit: z.number().optional().describe("Deprecated compatibility argument; ignored"),
   },
