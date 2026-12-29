@@ -36,7 +36,7 @@ const CATEGORY_VALUES = new Set([
 ]);
 
 function clampPageSize(raw: string | null): number {
-  const n = Number(raw);
+  const n = raw?.trim() ? Number(raw) : NaN; // Number(null) is 0, which would mean one row per page
   if (!Number.isFinite(n)) return DEFAULT_PAGE_SIZE;
   return Math.min(Math.max(Math.trunc(n), 1), MAX_PAGE_SIZE);
 }
@@ -137,7 +137,7 @@ export const memoriesExport = httpAction(async (ctx, request) => {
     key: `memories-export:${keyHash}`,
   });
   if (!rateLimit.allowed) {
-    return json({ error: "Rate limit exceeded. Max 60 requests/minute." }, 429);
+    return json({ error: "Rate limit exceeded." }, 429);
   }
   ctx.runMutation(internal.crystal.apiKeys.touchLastUsedAt, { keyHash }).catch(() => {});
 

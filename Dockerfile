@@ -33,7 +33,7 @@ WORKDIR /build/mcp
 COPY mcp/package.json mcp/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY mcp ./
-RUN npm run build && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
+RUN export SOURCE_COMMIT="$(cat SOURCE_COMMIT)" && npm run build && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
 # The files as the final image holds them: readable by the unprivileged user whatever the checkout's own permissions were.
 FROM base AS app

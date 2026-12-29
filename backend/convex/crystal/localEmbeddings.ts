@@ -34,6 +34,11 @@
  * index claimed before the prefixes were added is refused with
  * embedding_index_mismatch, never mixed. The hosted path sends no prefix.
  *
+ * embeddinggemma is the second supported model. Its document prefix has a
+ * title slot, so a memory is embedded as "title: <title> | text: <text>".
+ * Every model carries its own recall tuning (localRecallTuning), because each
+ * one spreads its cosine scores differently. Hosted ranking never reads it.
+ *
  * This module imports no other repository module, so embeddings.ts,
  * memoryVectors.ts and memoryEmbeddingRefs.ts can use it without a cycle.
  */
@@ -54,6 +59,26 @@ const OLLAMA_DIGEST = /^[0-9a-f]{64}$/;
 /** What a text is embedded for: a stored memory or a recall query. */
 export type EmbeddingPurpose = "document" | "query";
 type TaskPrefixes = Readonly<Record<EmbeddingPurpose, string>>;
+/** A linear map from a model's cosine scores to the scale the hosted ranking thresholds were set on. */
+export type VectorScoreScale = Readonly<{ fromLow: number; fromHigh: number; toLow: number; toHigh: number }>;
+/**
+ * How recall reads one local model's scores. Every field is optional and an absent one keeps the hosted rule, so a
+ * profile without tuning (and every hosted deployment) ranks exactly as before.
+ */
+export type LocalRecallTuning = Readonly<{
+  /** rankRecallV2Candidates drops a candidate without strong lexical support this far below the best vector score. */
+  vectorGapLimit?: number;
+  /** Applied to every vector score before ranking. */
+  vectorScale?: VectorScoreScale;
+  /** Applied to knowledge base query scores, whose scorer has its own relevance floor. */
+  knowledgeBaseVectorScale?: VectorScoreScale;
+  vectorWeight?: number;
+  lexicalWeight?: number;
+  /** Text match a candidate needs, instead of a vector score over the floor, to be kept. */
+  lexicalSupportMinimum?: number;
+  /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
+  strongVectorAlone?: number;
+}>;
 /**
  * The task prefixes nomic-embed-text was trained with (its model card requires them). Measured with the same weights
  * (ILL-1658), they lifted the 2 of 7 paraphrase fixtures that raw text left under the recall vector floor, and each
@@ -66,16 +91,44 @@ const NOMIC_TASK_PREFIXES: TaskPrefixes = { document: "search_document: ", query
  * near-topic memory can pass the hosted floor; measured (ILL-1658), every target was the best vector hit, and this gap
  * removed the 7 fixtures' 3 wrong matches and 24 of 28 on a 32-pair set.
  */
-const NOMIC_RECALL_VECTOR_GAP = 0.05;
-/** The local profile's recall vector gap, or undefined (hosted and every other profile: no gap rule). */
-export function localRecallVectorGapLimit(): number | undefined {
+const NOMIC_RECALL_TUNING: LocalRecallTuning = { vectorGapLimit: 0.05 };
+
+/** The retrieval prefixes from the embeddinggemma model card. ollamaEmbeddingInput fills in the title. */
+const GEMMA_TASK_PREFIXES: TaskPrefixes = { document: "title: none | text: ", query: "task: search result | query: " };
+/**
+ * embeddinggemma's cosine scores are wide apart and low: on two 80-memory sets the right memory usually scored 0.35 to
+ * 0.75, unrelated ones under 0.25 and near-topic ones up to 0.53. The scale moves that range onto the hosted floor.
+ * The vector signal then separates memories better than shared words do, so words count for less, and a single shared
+ * common word no longer keeps a candidate. Chosen on one set and confirmed on another that was not used for tuning
+ * (first result right: 0.92, against 0.72 for nomic-embed-text under the previous rules).
+ */
+const GEMMA_RECALL_TUNING: LocalRecallTuning = {
+  vectorScale: { fromLow: 0.25, fromHigh: 0.75, toLow: 0.60, toHigh: 0.95 },
+  knowledgeBaseVectorScale: { fromLow: 0.20, fromHigh: 0.75, toLow: 0.35, toHigh: 0.95 },
+  vectorGapLimit: 0.20,
+  vectorWeight: 0.90,
+  lexicalWeight: 0.10,
+  lexicalSupportMinimum: 0.39,
+  strongVectorAlone: 0.81,
+};
+
+/** The active local model's recall tuning, or undefined (hosted and every other profile: the hosted rules). */
+export function localRecallTuning(): LocalRecallTuning | undefined {
   try {
     const profile = resolveLocalEmbeddingProfile();
-    return profile?.kind === "ollama" && profile.taskPrefixes ? NOMIC_RECALL_VECTOR_GAP : undefined;
+    return profile?.kind === "ollama" ? OLLAMA_EMBEDDING_MODELS.get(profile.model)?.recallTuning : undefined;
   } catch {
     return undefined;
   }
 }
+
+/** A vector score on the scale's target range, within 0 to 1. Zero means "no vector score" and stays zero. */
+export function scaleVectorScore(score: number, scale: VectorScoreScale | undefined): number {
+  if (!scale || !(score > 0)) return score;
+  const slope = (scale.toHigh - scale.toLow) / (scale.fromHigh - scale.fromLow);
+  return Math.max(0, Math.min(1, scale.toLow + (score - scale.fromLow) * slope));
+}
+
 /** Ends the identity of a model embedded with task prefixes: its vectors are not comparable with unprefixed ones. */
 const TASK_PREFIX_IDENTITY = "search-prefix-v1";
 
@@ -86,10 +139,22 @@ const TASK_PREFIX_IDENTITY = "search-prefix-v1";
  * padded or truncated. Tags are listed explicitly because each tag can name
  * different weights.
  */
-const OLLAMA_EMBEDDING_MODELS: ReadonlyMap<string, { nativeDimensions: number; taskPrefixes?: TaskPrefixes }> = new Map([
-  ["nomic-embed-text", { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES }],
-  ["nomic-embed-text:latest", { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES }],
-  ["nomic-embed-text:v1.5", { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES }],
+type OllamaModelSpec = {
+  nativeDimensions: number;
+  taskPrefixes?: TaskPrefixes;
+  /** The document prefix has a title slot, so a memory's title is embedded with its text. */
+  titledDocuments?: true;
+  recallTuning?: LocalRecallTuning;
+};
+const NOMIC: OllamaModelSpec = { nativeDimensions: 768, taskPrefixes: NOMIC_TASK_PREFIXES, recallTuning: NOMIC_RECALL_TUNING };
+const GEMMA: OllamaModelSpec = {
+  nativeDimensions: 768, taskPrefixes: GEMMA_TASK_PREFIXES, titledDocuments: true, recallTuning: GEMMA_RECALL_TUNING,
+};
+const OLLAMA_EMBEDDING_MODELS: ReadonlyMap<string, OllamaModelSpec> = new Map([
+  ["nomic-embed-text", NOMIC],
+  ["nomic-embed-text:latest", NOMIC],
+  ["nomic-embed-text:v1.5", NOMIC],
+  ["embeddinggemma:300m-qat-q8_0", GEMMA],
 ]);
 /** The vector identity of the explicit OpenRouter opt-in: the hosted model (memoryVectors.MEMORY_VECTOR_MODEL). */
 export const OPENROUTER_VECTOR_MODEL = "google/gemini-embedding-2-preview";
@@ -106,6 +171,8 @@ export type LocalOllamaProfile = {
   vectorModel: string;
   /** Set when the model embeds documents and queries with different prefixes. */
   taskPrefixes?: TaskPrefixes;
+  /** Set when a document is embedded with its title. */
+  titledDocuments?: true;
   /** Set only when pinned: the manifest digest /api/tags must report for `model` before and after every request. */
   digest?: string;
 };
@@ -208,8 +275,25 @@ export function ollamaVectorModel(model: string, nativeDimensions: number, taskP
   return `ollama/${model}/${nativeDimensions}-zero-extended${taskPrefixed ? `/${TASK_PREFIX_IDENTITY}` : ""}`;
 }
 
+/** Longest title placed in a document prefix. */
+const MAX_EMBEDDED_TITLE_CHARS = 200;
+
+/** The title as a model with titled documents embeds it, or "" (another model, a query, or no title). */
+export function embeddedTitle(profile: LocalOllamaProfile, purpose: EmbeddingPurpose, title: string | null | undefined): string {
+  if (!profile.titledDocuments || purpose !== "document") return "";
+  // The prefix separates its fields with "|", so one inside the title is replaced.
+  return (title ?? "").replace(/[\s|]+/g, " ").trim().slice(0, MAX_EMBEDDED_TITLE_CHARS).trim();
+}
+
 /** The exact text sent to Ollama for one input: the model's task prefix for the purpose, then the text. */
-export function ollamaEmbeddingInput(profile: LocalOllamaProfile, purpose: EmbeddingPurpose, text: string): string {
+export function ollamaEmbeddingInput(
+  profile: LocalOllamaProfile,
+  purpose: EmbeddingPurpose,
+  text: string,
+  title?: string | null,
+): string {
+  const documentTitle = embeddedTitle(profile, purpose, title);
+  if (documentTitle) return `title: ${documentTitle} | text: ${text}`;
   return (profile.taskPrefixes?.[purpose] ?? "") + text;
 }
 
@@ -273,6 +357,7 @@ export function resolveLocalEmbeddingProfile(env: ProfileEnv = process.env): Loc
     nativeDimensions: spec.nativeDimensions,
     vectorModel: ollamaVectorModel(model, spec.nativeDimensions, spec.taskPrefixes !== undefined),
     ...(spec.taskPrefixes ? { taskPrefixes: spec.taskPrefixes } : {}),
+    ...(spec.titledDocuments ? { titledDocuments: spec.titledDocuments } : {}),
     ...(digest !== undefined ? { digest } : {}),
   };
 }
@@ -409,7 +494,8 @@ export async function verifyOllamaPin(
  * one), which callers retry like any provider error. An answer from another
  * model, a different number of vectors or a vector of the wrong shape throws:
  * nothing is written from an incompatible answer. Each input is sent with the
- * model's task prefix for `purpose`.
+ * model's task prefix for `purpose`; `titles` (one per input) are used only by
+ * a model with titled documents.
  *
  * With a pinned digest, /api/tags is read right before the text is sent and
  * right after the answer is read, under the same deadline. The text is not
@@ -423,6 +509,7 @@ export async function requestOllamaEmbeddings(
   inputs: string[],
   targetDimensions: number,
   signal?: AbortSignal,
+  titles?: ReadonlyArray<string | null | undefined>,
 ): Promise<OllamaEmbeddingResponse> {
   const pinned = profile.digest !== undefined ? { ...profile, digest: profile.digest } : null;
   const answer = await withOllamaDeadline(signal, async (deadline): Promise<OllamaAnswer> => {
@@ -433,7 +520,7 @@ export async function requestOllamaEmbeddings(
     const embedded = await ollamaJson(`${profile.baseUrl}/api/embed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: profile.model, input: inputs.map((text) => ollamaEmbeddingInput(profile, purpose, text)) }),
+      body: JSON.stringify({ model: profile.model, input: inputs.map((text, index) => ollamaEmbeddingInput(profile, purpose, text, titles?.[index])) }),
     }, deadline);
     if (!embedded.ok || !pinned) return embedded;
     const after = await verifyPinnedDigest(pinned, "after", deadline);

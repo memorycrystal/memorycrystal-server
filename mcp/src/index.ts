@@ -19,6 +19,7 @@ import {
   HYBRID_CLASSIC_TOOLS,
   inHostCall,
   HYBRID_TOOLS,
+  executeTimeLimits,
   resolveToolMode,
   structuredToolResult,
   type ToolMode,
@@ -147,14 +148,19 @@ function withQuery(path: string, params: Record<string, string | number | boolea
 }
 
 /**
- * A recall-family backend response. In an execute host call (ILL-1649) a response without a memories
- * list is an error, not an empty result, so whyDidWe cannot fall back on it. Classic calls are unchanged.
+ * A backend response that must carry these lists. In an execute host call (ILL-1649) a response
+ * without one is an error, not an empty result. Classic calls are unchanged.
  */
-function recallResponse(raw: unknown): unknown {
-  if (inHostCall() && !Array.isArray((raw as { memories?: unknown } | null)?.memories)) {
-    throw new Error("Memory Crystal returned an unexpected recall response.");
+function requireLists<T>(raw: T, kind: string, ...keys: string[]): T {
+  if (inHostCall() && !keys.every((key) => Array.isArray((raw as Record<string, unknown> | null)?.[key]))) {
+    throw new Error(`Memory Crystal returned an unexpected ${kind} response.`);
   }
   return raw;
+}
+
+/** A recall-family backend response; whyDidWe must not fall back on a malformed one. */
+function recallResponse(raw: unknown): unknown {
+  return requireLists(raw, "recall", "memories");
 }
 
 export function createServer(req: Request, toolMode: ToolMode = resolveToolMode()): McpServer {
@@ -283,11 +289,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_recent.input,
     },
     async ({ limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, order }) => {
-      const raw = await callMemoryCrystalApi<any>({
+      const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/recent-messages",
         apiKey,
         body: { limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, order },
-      });
+      }), "message", "messages");
       return toTextResult({
         messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
       });
@@ -303,13 +309,15 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_search_messages.input,
     },
     async ({ query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset }) => {
-      const raw = await callMemoryCrystalApi<any>({
+      const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/search-messages",
         apiKey,
         body: { query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset },
-      });
+      }), "message", "messages");
       return toTextResult({
         messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+        // Without it a caller cannot tell a full answer from the first page.
+        ...(raw.pagination ? { pagination: raw.pagination } : {}),
       });
     }
   );
@@ -326,7 +334,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       const raw = recallResponse(await callMemoryCrystalApi({
         path: "/api/mcp/recall",
         apiKey,
-        body: { query: topic, limit, stores, tags, channel, sessionKey, agentId, projectId, repoSlug },
+        body: { query: topic, limit, stores, tags, channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId, repoSlug },
       }));
       return toTextResult(trimRecallResponse(raw, 500));
     }
@@ -351,7 +359,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           mode: "decision",
           channel,
           sessionKey,
-          agentId,
+          agentId: resolveAgentId(agentId, channel),
           projectId,
           repoSlug,
         },
@@ -369,7 +377,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           mode: "general",
           channel,
           sessionKey,
-          agentId,
+          agentId: resolveAgentId(agentId, channel),
           projectId,
           repoSlug,
         },
@@ -449,11 +457,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_wake.input,
     },
     async ({ channel, agentId }) => {
-      const raw = await callMemoryCrystalApi<any>({
+      const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/wake",
         apiKey,
         body: { channel, agentId: resolveAgentId(agentId, channel) },
-      });
+      }), "wake", "recentMemories", "recentMessages");
       return toTextResult({
         briefing: redactSecrets(raw.briefing),
         lastCheckpoint: raw.lastCheckpoint
@@ -608,9 +616,9 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
   async function resolveKnowledgeBaseId(id?: string, name?: string, visibleTo: { scope?: string; agentId?: string } = {}): Promise<string> {
     if (id) return id;
     if (!name?.trim()) throw new Error("knowledgeBaseId or knowledgeBaseName is required");
-    const result = await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string }> }>({
+    const result = requireLists(await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string }> }>({
       method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId }), apiKey,
-    });
+    }), "knowledge base", "knowledgeBases");
     const matches = (result.knowledgeBases ?? []).filter(kb => kb.name.trim().toLowerCase() === name.trim().toLowerCase());
     if (matches.length > 1) throw new Error("Ambiguous name; use knowledgeBaseId");
     if (matches.length === 0) throw new Error("Knowledge base not found");
@@ -966,8 +974,9 @@ app.delete("/mcp", (_req, res) => {
 });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // An invalid CRYSTAL_TOOL_MODE stops startup instead of failing every request.
+  // An invalid CRYSTAL_TOOL_MODE or CRYSTAL_EXECUTE_TIMEOUT_MS stops startup instead of failing every request.
   resolveToolMode();
+  executeTimeLimits();
   app.listen(port, host, (error?: Error) => {
     if (error) {
       console.error(`Memory Crystal MCP server failed to listen on ${host}:${port}: ${error.message}`);

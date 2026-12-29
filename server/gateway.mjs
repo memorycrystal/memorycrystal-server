@@ -18,10 +18,13 @@ const MCP_API = new Set([
 ].map((name) => `/api/mcp/${name}`));
 const API_TREES = ["/api/knowledge-bases", "/api/research"];
 
+/** The MCP address, and two forms of it that apps and older setup instructions use. The bridge itself only knows `/mcp`. */
+const MCP_PATHS = new Set(["/mcp", "/mcp/", "/api/mcp"]);
+
 /** `"bridge"`, `"site"` or null. Only plain paths match: no escapes, empty segments or dot segments reach a backend. */
 export function routeFor(path) {
   if (!/^(\/[A-Za-z0-9_~:-][A-Za-z0-9_.~:-]*)+\/?$/.test(path)) return null;
-  if (path === "/mcp") return "bridge";
+  if (MCP_PATHS.has(path)) return "bridge";
   if (MCP_API.has(path) || path === "/api/memories") return "site";
   return API_TREES.some((tree) => path === tree || path.startsWith(`${tree}/`)) ? "site" : null;
 }
@@ -72,6 +75,8 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
         });
       }
     }
+    // Apps look here for a sign-in page. "Not found" tells them that this server has none and only takes a key.
+    if (path.startsWith("/.well-known/")) return send(404, { error: "Not found" });
     if (!authorized(req.headers.authorization)) return send(401, { error: "Missing or wrong key. Send the header Authorization: Bearer <MEMORY_CRYSTAL_API_KEY>." }, { "www-authenticate": "Bearer" });
     const target = routeFor(path);
     if (!target) return send(404, { error: "Not found" });
@@ -80,13 +85,18 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     if (Number(req.headers["content-length"] ?? 0) > maxBodyBytes) return send(413, { error: "Request body is too large" });
 
     const port = target === "bridge" ? ports.bridge : ports.site;
-    const upstream = request({ host: "127.0.0.1", port, method: req.method, path: req.url, headers: upstreamHeaders(req.headers, `127.0.0.1:${port}`, state.token) });
+    const upstream = request({ host: "127.0.0.1", port, method: req.method, path: target === "bridge" ? `/mcp${req.url.slice(path.length)}` : req.url, headers: upstreamHeaders(req.headers, `127.0.0.1:${port}`, state.token) });
     upstream.setTimeout(idleMs, () => {
       send(504, { error: "The memory service did not answer in time" });
       upstream.destroy();
     });
     upstream.on("response", (answer) => {
       if (res.headersSent) return answer.resume();
+      // The database's own "no such route" page is plain text; API clients expect JSON.
+      if (answer.statusCode === 404 && !/json/.test(answer.headers["content-type"] ?? "")) {
+        answer.resume();
+        return send(404, { error: `Not found: ${req.method} ${path}` });
+      }
       res.writeHead(answer.statusCode, Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))));
       answer.on("error", () => res.destroy());
       answer.pipe(res);

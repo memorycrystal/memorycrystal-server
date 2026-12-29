@@ -14,6 +14,20 @@ export { LocalInstallError } from "../convex-backend/errors.mjs";
 const fail = (code, message, cause) => new LocalInstallError(code, message, { cause });
 const IDENTITY_LABEL = "memorycrystal local";
 const PROBE_SCOPE = "__memory_crystal_index_probe__"; // matches no user, so the probe reads no memory
+/**
+ * Fixed for every local install, applied again at each init. Vectors live only in their own table (an inline copy made every
+ * memory read carry about 25 KB), access counts settle within half a minute, and the hosted cost breaker has nothing to protect.
+ */
+export const LOCAL_RUNTIME_ENV = {
+  CRYSTAL_BACKEND: "local",
+  CRYSTAL_MEMORY_VECTOR_READ_MODE: "side",
+  CRYSTAL_MEMORY_INLINE_VECTORS: "retired",
+  CRYSTAL_SCOPED_VECTORS_READY: "1",
+  CRYSTAL_RECALL_SCOPE_VECTORS_READY: "1",
+  RECALL_HYDRATION_REFS: "1",
+  MC_RECALL_ACCESS_FRESHNESS_MS: "30000",
+  MC_COST_BREAKER_ENABLED: "0",
+};
 const DEFAULTS = { port: 3210, sitePort: 3211, deployTimeoutMs: 600_000, lockTimeoutMs: 1_000, indexTimeoutMs: 120_000 };
 
 function settingsFrom(options) {
@@ -104,7 +118,7 @@ export async function initLocalMemoryCrystal(options = {}) {
     const { backend, adminKey } = await startBackend(home, instance, options);
     let result;
     try {
-      await setDeploymentEnv(instance.port, adminKey, { CRYSTAL_BACKEND: "local", ...deploymentEnv }, signal);
+      await setDeploymentEnv(instance.port, adminKey, { ...LOCAL_RUNTIME_ENV, ...deploymentEnv }, signal);
       const deploy = previous?.fingerprint !== artifact.fingerprint;
       if (deploy) {
         await clearDeployed(home); // an upgrade that stops past this point is not complete; start refuses and init deploys again
@@ -125,6 +139,8 @@ export async function initLocalMemoryCrystal(options = {}) {
       if (provisioned?.capacityPolicy !== "self_hosted_unmetered") throw fail("IDENTITY_FAILED", "The local identity was not provisioned as self-hosted");
       await verifyIdentity(instance.sitePort, identity, signal);
       if (deploy) {
+        // An install from before vectors moved out has inline copies: the backend removes them while it serves requests.
+        await callFunction(instance.port, adminKey, "crystal/memoryInlineStrip:stripInlineMemoryEmbeddingsInBackground", {}, { signal });
         await saveDeployed(home, { fingerprint: artifact.fingerprint, version: artifact.version, userId: identity.userId, completedAt: Date.now() });
       }
       result = { home, userId: identity.userId, version: artifact.version, deployed: deploy, url: backend.url, siteUrl: backend.siteUrl };

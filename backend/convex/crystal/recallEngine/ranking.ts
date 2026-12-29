@@ -14,7 +14,7 @@ import { analyzeQuery, hasConflictingIdentifier, scoringText } from "./queryAnal
 import { recallDedupeKey } from "./dedupe";
 import { recallRequestAllowlist, withRecallScopeAdjustment } from "./memoryPolicy";
 import type { RecallRuntime } from "./types";
-import { localRecallVectorGapLimit } from "../localEmbeddings";
+import { localRecallTuning, type LocalRecallTuning } from "../localEmbeddings";
 
 export function recallCompositionCandidate(memory: any): RecallRankingCandidate & Record<string, any> {
   const id = String(memory?._id ?? memory?.memoryId ?? "");
@@ -68,7 +68,7 @@ export function finalCompositionOptions(state: RecallRuntime) {
     limit: state.request.limit,
     weights: defaultRecallRankingWeights,
     topicalQuery: state.topicalQuery,
-    vectorGapLimit: localRecallVectorGapLimit(),
+    localTuning: localRecallTuning(),
   };
 }
 
@@ -124,7 +124,7 @@ export function composeFinalRecallMemories(
     depth?: number;
     weights: Partial<typeof defaultRecallRankingWeights> | null | undefined;
     topicalQuery?: string;
-    vectorGapLimit?: number;
+    localTuning?: LocalRecallTuning;
   },
   counts?: RecallCompositionCounts,
 ): any[] {
@@ -152,7 +152,7 @@ export function composeFinalRecallMemories(
       mode: options.mode,
       knownPersonNames: options.knownPersonNames,
       ...(options.topicalQuery ? { topicalQuery: options.topicalQuery } : {}),
-      ...(options.vectorGapLimit !== undefined ? { vectorGapLimit: options.vectorGapLimit } : {}),
+      ...(options.localTuning ? { localTuning: options.localTuning } : {}),
     },
     counts,
   );

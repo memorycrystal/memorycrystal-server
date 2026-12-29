@@ -1,6 +1,7 @@
 // ILL-245: Recall coverage diagnostics and promotion helpers
 // Extracted from mcp.ts to make testable
 
+import type { LocalRecallTuning } from "./localEmbeddings";
 import { RECALL_V2_CALIBRATION, computeRelevance, PROMOTION_MESSAGE_SCORE } from "./recallRanking";
 import { analyzeQuery, STOPWORDS } from "./recallEngine/queryAnalysis";
 import type { RecallIntent } from "./recallRanking";
@@ -90,6 +91,8 @@ export function buildCoverageDiagnostics(
     recallIntent: RecallIntent;
     requestedLimit: number;
     query?: string;
+    /** The local model's recall tuning; absent on hosted deployments. */
+    localTuning?: LocalRecallTuning;
   }
 ): CoverageDiagnostics {
   const memoryRelevanceMax =
@@ -109,7 +112,10 @@ export function buildCoverageDiagnostics(
 
   const top = memories[0];
   const topRelevance = top?.relevance ?? 0;
-  const topVector = top?.vectorScore ?? top?.rankingSignals?.vectorScore ?? 0;
+  // The thresholds below are on the hosted scale, so a tuned local model is read through its scaled ranking signal.
+  const topVector = (options.localTuning?.vectorScale ? top?.rankingSignals?.vectorScore : undefined) ??
+    top?.vectorScore ?? top?.rankingSignals?.vectorScore ?? 0;
+  const strongVectorAlone = options.localTuning?.strongVectorAlone;
   const topLexical = top?.textMatchScore ?? top?.rankingSignals?.textMatchScore ?? 0;
   const decisive = Boolean(top?.decisiveIdentifierMatch ?? top?.rankingSignals?.decisiveIdentifierMatch);
   const requestedIdentifiers = analyzeQuery(options.query ?? "");
@@ -119,7 +125,8 @@ export function buildCoverageDiagnostics(
     topRelevance >= RECALL_V2_CALIBRATION.strongThreshold &&
     (!requiresRequestedIdentifier || requestedIdentifierMatched) &&
     ((topLexical >= RECALL_V2_CALIBRATION.strongLexicalMinimum &&
-      topVector >= RECALL_V2_CALIBRATION.strongVectorMinimum) || decisive);
+      topVector >= RECALL_V2_CALIBRATION.strongVectorMinimum) || decisive ||
+      (strongVectorAlone !== undefined && topVector >= strongVectorAlone));
   const hasAnyMemory = memories.length > 0;
 
   if (hasStrongMemory) {

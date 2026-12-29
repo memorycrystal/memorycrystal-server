@@ -1,3 +1,4 @@
+import { localRecallTuning } from "../localEmbeddings";
 import { isSecretKeyName, REDACTED_VALUE, redactSecrets } from "../redactSecrets";
 import { buildCoverageDiagnostics, buildPromotionCandidates } from "../recallCoverage";
 import { finalizeRecallTimings } from "../recallTimings";
@@ -197,6 +198,7 @@ export function buildRecallHttpBody(
     recallIntent: state.request.recallIntent,
     requestedLimit: state.request.limit,
     query: state.request.query,
+    localTuning: localRecallTuning(),
   });
   const promotionCandidates = buildPromotionCandidates(memories, filteredMessageMatches, {
     recallIntent: state.request.recallIntent,

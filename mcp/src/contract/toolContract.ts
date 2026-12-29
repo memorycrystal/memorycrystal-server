@@ -609,24 +609,47 @@ const recallMemory = z.object({
   superseded: z.literal(true).optional(),
   relevance: z.number().optional(),
 });
+const recallMessage = z.object({
+  messageId: z.string(),
+  role: z.string(),
+  content: z.string(),
+  channel: z.string().optional(),
+  sessionKey: z.string().optional(),
+  timestamp: z.number().optional(),
+  score: z.number().optional(),
+  relevance: z.number().optional(),
+});
 const recallResult = z.object({
   memories: z.array(recallMemory),
-  messageMatches: z.array(z.object({
-    messageId: z.string(),
-    role: z.string(),
-    content: z.string(),
-    channel: z.string().optional(),
-    sessionKey: z.string().optional(),
-    timestamp: z.number().optional(),
-    score: z.number().optional(),
-    relevance: z.number().optional(),
-  })),
+  messageMatches: z.array(recallMessage),
   degraded: z.boolean().optional(),
   retrieval: z.record(z.string(), z.unknown()).optional(),
   warnings: z.unknown().optional(),
 });
 const optionalString = z.string().optional();
 const optionalNumber = z.number().optional();
+const buildInfo = z.object({
+  commit: z.string(),
+  dirty: z.boolean(),
+  builtAt: z.string().nullable(),
+  source: z.string(),
+});
+const checkpointLimits = { allowance: z.number(), retainedCount: z.number(), snapshotCap: z.number(), tier: z.string() };
+const knowledgeBase = z.object({
+  _id: z.string(),
+  name: z.string(),
+  description: optionalString,
+  isActive: z.boolean(),
+  memoryCount: z.number(),
+  totalChars: optionalNumber,
+  agentIds: z.array(z.string()).optional(),
+  scope: optionalString,
+  sourceType: optionalString,
+  sourceRole: optionalString,
+  peerScopePolicy: z.enum(["strict", "permissive"]).optional(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
 
 export const CODE_MODE_RESULT_SCHEMAS = {
   RecallResult: recallResult,
@@ -672,4 +695,96 @@ export const CODE_MODE_RESULT_SCHEMAS = {
       fallbackMemories: z.array(recallMemory).max(5),
     }),
   ]),
+  HealthResult: z.object({
+    ok: z.boolean(),
+    status: z.string(),
+    version: z.string(),
+    computedAt: z.number(),
+    readiness: z.string(),
+    checks: z.record(z.string(), z.string()),
+    planes: z.record(z.string(), z.string()),
+    build: buildInfo,
+    serverBuild: buildInfo.optional(),
+  }),
+  AccountStats: z.object({
+    total: z.number(),
+    archived: z.number(),
+    byStore: z.record(z.string(), z.number()),
+    apiKeyLabel: z.string().nullable(),
+    account: z.object({ userId: z.string(), email: z.string().nullable(), name: z.string().nullable() }),
+  }),
+  CheckpointResult: z.union([
+    z.object({
+      checkpoints: z.array(z.object({
+        id: z.string(),
+        label: z.string(),
+        description: optionalString,
+        createdAt: z.number(),
+        channel: optionalString,
+        sessionKey: optionalString,
+        semanticSummary: optionalString,
+        tags: z.array(z.string()),
+        memoryCount: z.number(),
+      })),
+      ...checkpointLimits,
+    }),
+    z.object({ ok: z.literal(true), id: z.string(), memoryCount: z.number(), ...checkpointLimits }),
+  ]),
+  WakeResult: z.object({
+    briefing: z.string(),
+    lastCheckpoint: z.object({ label: z.string(), createdAt: z.number() }).nullable(),
+    recentMemories: z.array(recallMemory).max(5),
+    recentMessages: z.array(recallMessage).max(5),
+  }),
+  MessagesResult: z.object({
+    messages: z.array(recallMessage),
+    pagination: z.object({
+      limit: z.number(),
+      offset: z.number(),
+      returned: z.number(),
+      hasMore: z.boolean(),
+      nextOffset: z.number().nullable(),
+    }).optional(),
+  }),
+  RememberResult: z.union([
+    z.object({
+      ok: z.literal(true),
+      id: z.string(),
+      relatedExisting: z.array(z.object({ memoryId: z.string(), title: z.string(), createdAt: z.number() })).optional(),
+      contradictionCheck: z.unknown().optional(),
+      freshnessWarning: z.unknown().optional(),
+    }),
+    z.object({ ok: z.literal(true), skipped: z.literal(true), reason: z.string() }),
+  ]),
+  CreatedKnowledgeBase: z.object({ knowledgeBaseId: z.string() }),
+  KnowledgeBaseList: z.object({ knowledgeBases: z.array(knowledgeBase) }),
+  KnowledgeBaseMemories: z.object({
+    knowledgeBaseId: z.string(),
+    memories: z.array(z.object({
+      id: z.string(),
+      title: z.string(),
+      content: z.string(),
+      dedupeKey: z.string().nullable(),
+      chunkKind: z.string().nullable(),
+      isKbParent: z.boolean().nullable(),
+      channel: z.string().nullable(),
+      createdAt: z.number(),
+    })),
+    isDone: z.boolean(),
+    continueCursor: z.string(),
+  }),
+  KnowledgeBaseQueryResult: z.object({
+    knowledgeBase,
+    memories: z.array(z.object({
+      memoryId: z.string(),
+      title: z.string(),
+      content: z.string(),
+      store: memoryStore,
+      category: memoryCategory,
+      tags: z.array(z.string()),
+      createdAt: optionalNumber,
+      vectorScore: optionalNumber,
+      textMatchScore: optionalNumber,
+    })),
+  }),
 } satisfies Record<string, z.ZodType>;

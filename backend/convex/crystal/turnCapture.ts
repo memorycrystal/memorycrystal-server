@@ -36,12 +36,13 @@
 // crystal/mcp:writeAuditLog, crystal/apiKeys:touchLastUsedAt) so this route
 // enforces the same contract as the other /api/mcp routes.
 
-import { httpAction, internalMutation, internalQuery } from "../_generated/server";
+import { conflictRetryingHttpAction } from "./writeConflicts";
+import { internalMutation, internalQuery } from "../_generated/server";
 import type { ActionCtx } from "../_generated/server";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { sha256Hex } from "./crypto";
-import { isOrdinaryApiKeyRecord } from "./httpAuth";
+import { isOrdinaryApiKeyRecord, rateLimitHeaders } from "./httpAuth";
 import { normalizeProjectContext } from "./recallEngine/httpFields";
 
 const json = (data: unknown, status = 200) =>
@@ -98,14 +99,12 @@ async function withRateLimit(
   );
   if (!result.allowed) {
     return new Response(
-      JSON.stringify({ error: "Rate limit exceeded. Max 60 requests/minute." }),
+      JSON.stringify({ error: "Rate limit exceeded." }),
       {
         status: 429,
         headers: {
           "content-type": "application/json",
-          "Retry-After": "60",
-          "X-RateLimit-Limit": "60",
-          "X-RateLimit-Remaining": "0",
+          ...rateLimitHeaders(result),
         },
       },
     );
@@ -258,7 +257,7 @@ export const captureTurn = internalMutation({
   },
 });
 
-export const turnCapture = httpAction(async (ctx, request) => {
+export const turnCapture = conflictRetryingHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
 

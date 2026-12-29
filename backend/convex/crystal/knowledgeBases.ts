@@ -1,4 +1,5 @@
 import { enforceAccountRateLimit } from "./accountRateLimit";
+import { retryWriteConflicts } from "./writeConflicts";
 import { v, ConvexError } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
 import { stableUserId } from "./auth";
@@ -28,7 +29,7 @@ import {
 import { metric } from "./metrics";
 import { scheduleMemoryEmbedding } from "./embedRetry";
 import { embedTextsWithUserOpenRouter, embedTextWithUserOpenRouter } from "./embeddings";
-import type { EmbeddingPurpose } from "./localEmbeddings";
+import { localRecallTuning, scaleVectorScore, type EmbeddingPurpose } from "./localEmbeddings";
 import { logError } from "./crypto";
 import { getMemoryEffectiveText, isCompactRecallEnabled } from "./memoryText";
 import { sha256Hex } from "./crypto";
@@ -132,36 +133,6 @@ function hasDashboardTotalsDelta(delta: DashboardTotalsDelta): boolean {
   return DASHBOARD_DELTA_NUMBER_FIELDS.some((field) => (delta[field] ?? 0) !== 0) ||
     Object.values(delta.activeMemoriesByStoreDelta ?? {}).some((value) => (value ?? 0) !== 0) ||
     delta.lastCaptureCreatedAt !== undefined;
-}
-
-function isConvexOptimisticConcurrencyError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes("changed while this mutation was being run") ||
-    message.includes("Documents read from or written to");
-}
-
-async function sleep(ms: number) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function runMutationWithOccRetry<T>(
-  ctx: Pick<any, "runMutation">,
-  mutationRef: any,
-  args: Record<string, unknown>,
-): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    try {
-      return await ctx.runMutation(mutationRef, args) as T;
-    } catch (error) {
-      lastError = error;
-      if (!isConvexOptimisticConcurrencyError(error) || attempt === 7) {
-        throw error;
-      }
-      await sleep(40 * Math.pow(2, attempt));
-    }
-  }
-  throw lastError;
 }
 
 // Registry of agent-prefix scopes that run in a multi-peer context (e.g.
@@ -2314,18 +2285,16 @@ export const archiveKnowledgeBase = action({
 
     while (!done && guard < 2000) {
       const result: { archived: number; done: boolean; dashboardDelta: DashboardTotalsDelta } =
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.archiveKnowledgeBaseBatchInternal,
           { userId, knowledgeBaseId: args.knowledgeBaseId, batch: 100 },
-        );
+        ));
       archivedMemoryCount += result.archived;
       if (hasDashboardTotalsDelta(result.dashboardDelta)) {
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
           { userId, delta: result.dashboardDelta },
-        );
+        ));
       }
       done = result.done;
       guard++;
@@ -2420,23 +2389,21 @@ export const permanentlyDeleteKnowledgeBase = action({
         done: boolean;
         missing?: boolean;
         dashboardDelta: DashboardTotalsDelta;
-      } = await runMutationWithOccRetry(
-        ctx,
+      } = await retryWriteConflicts(() => ctx.runMutation(
         internal.crystal.knowledgeBases.purgeKnowledgeBaseBatchInternal,
         {
           userId,
           knowledgeBaseId: args.knowledgeBaseId,
           batch: KNOWLEDGE_BASE_CASCADE_DELETE_BATCH,
         },
-      );
+      ));
       deletedMemories += result.deleted;
       activeDeletedMemories += result.activeDeleted ?? 0;
       if (hasDashboardTotalsDelta(result.dashboardDelta)) {
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
           { userId, delta: result.dashboardDelta },
-        );
+        ));
       }
       done = result.done;
       guard++;
@@ -2626,19 +2593,17 @@ export const emptyKnowledgeBaseInternal: any = internalAction({
         done: boolean;
         missing?: boolean;
         dashboardDelta: DashboardTotalsDelta;
-      } = await runMutationWithOccRetry(
-        ctx,
+      } = await retryWriteConflicts(() => ctx.runMutation(
         internal.crystal.knowledgeBases.emptyKnowledgeBaseBatchInternal,
         { userId: args.userId, knowledgeBaseId: args.knowledgeBaseId, batch: batchSize, updatedAt: args.updatedAt },
-      );
+      ));
       deletedMemories += result.deleted;
       activeDeletedMemories += result.activeDeleted ?? 0;
       if (hasDashboardTotalsDelta(result.dashboardDelta)) {
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
           { userId: args.userId, delta: result.dashboardDelta },
-        );
+        ));
       }
       done = result.done;
       guard++;
@@ -2951,6 +2916,7 @@ export const backfillKBEmbeddings = internalAction({
       }) as Array<{
         _id: Id<"crystalMemories">;
         userId?: string;
+        title?: string;
         content?: string;
         summary?: string;
         recallText?: string;
@@ -2971,7 +2937,7 @@ export const backfillKBEmbeddings = internalAction({
       const embeddings = await batchEmbedTexts(texts, ctx, {
         userId: args.userId,
         source: "knowledgeBases.backfillKnowledgeBaseEmbeddings",
-      });
+      }, memoriesWithContent.map(({ memory }) => memory.title));
 
       // Phase 4: Collect successful embeddings and write them all in one mutation
       const patchItems: Array<{
@@ -3100,6 +3066,7 @@ const batchEmbedTexts = async (
   texts: string[],
   ctx?: Pick<any, "runQuery" | "runMutation" | "scheduler">,
   accounting?: { userId?: string; source?: string },
+  titles?: ReadonlyArray<string | null | undefined>,
 ): Promise<(number[] | null)[]> => {
   if (texts.length === 0) return [];
   if (!ctx || !accounting?.userId) return texts.map(() => null);
@@ -3108,7 +3075,7 @@ const batchEmbedTexts = async (
     return await embedTextsWithUserOpenRouter(ctx, texts, {
       userId: accounting.userId,
       source: accounting.source ?? "knowledgeBases.batchEmbedTexts",
-    });
+    }, titles);
   } catch (error) {
     // F8: re-throw cap-exceeded so the caller (backfillKBEmbeddings) aborts the
     // whole batch immediately — no point retrying remaining chunks if the user
@@ -3310,6 +3277,12 @@ const runKnowledgeBaseQuery: any = async (
   for (const result of vectorResults) {
     vectorScoreMap.set(String(result.memoryId), result.score ?? 0);
   }
+  // The scorer's relevance floor is on the hosted scale. A tuned local model is scaled onto it for scoring only: the
+  // returned rows keep the raw score, because the recall ranking applies its own scale to them.
+  const kbVectorScale = localRecallTuning()?.knowledgeBaseVectorScale;
+  const scoredVectorMap = kbVectorScale
+    ? new Map([...vectorScoreMap].map(([id, score]) => [id, scaleVectorScore(score, kbVectorScale)]))
+    : vectorScoreMap;
 
   const candidateIds = Array.from(new Set<string>([
     ...vectorResults.map((result) => String(result.memoryId)),
@@ -3433,10 +3406,11 @@ const runKnowledgeBaseQuery: any = async (
     candidateDocs,
     args,
     knowledgeBase,
-    vectorScoreMap,
+    scoredVectorMap,
     queryChannel,
     compactRecallEnabled,
-  ).slice(0, normalizedLimit);
+  ).slice(0, normalizedLimit)
+    .map((memory) => kbVectorScale ? { ...memory, vectorScore: vectorScoreMap.get(memory.memoryId) ?? 0 } : memory);
 
   if (ranked.length > 0 && args.skipAccessBookkeeping !== true) {
     await ctx.runMutation(internal.crystal.mcp.bumpAccessCounts, {

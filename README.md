@@ -3,7 +3,7 @@
 Your own private memory for AI assistants, in one container. Claude Code, Codex, Cursor and any other app that supports remote MCP servers can save to it and recall from it, from every computer you use.
 
 - **Private:** memories live on your volume. There is no Memory Crystal account, and no memory is sent to Memory Crystal.
-- **No AI key needed:** a small search model ([nomic-embed-text](https://ollama.com/library/nomic-embed-text)) runs inside the container.
+- **No AI key needed:** a small search model ([EmbeddingGemma](https://ollama.com/library/embeddinggemma)) runs inside the container.
 - **One service, one volume, one key.**
 
 ## Deploy on Railway
@@ -58,25 +58,27 @@ claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header 
 
 Other apps: add a remote server of type "streamable HTTP" with that address and header. Apps that accept only an address, with no way to send a header, are not supported yet.
 
+**Fewer tool definitions.** By default your app sees all 23 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Changing, replacing and forgetting memories needs the default mode.
+
 Memory Crystal's own plugins and hooks can use this server too: set `MEMORY_CRYSTAL_API_URL` to `https://YOUR-DOMAIN` and use the same key.
 
 ## Keep it safe
 
 - **The key is full access.** Anyone who has it can read, change and delete every memory. To replace it, change the variable and redeploy, then update your apps.
 - **One owner.** Everyone who uses the key shares one memory. Give each person or company their own deployment.
-- **Back up the volume.** On Railway, turn on volume backups. Render takes a daily disk snapshot and keeps it for seven days, but [advises against restoring one for a database](https://render.com/docs/disks#restoring-a-custom-database), so treat it as a last resort. Deleting the volume deletes every memory.
+- **Backups are your choice.** Everything is on the volume at `/data`, and this server sets up no backup of its own. Pick the system you already trust. Railway offers volume backups. Render takes a daily disk snapshot, but [advises against restoring one for a database](https://render.com/docs/disks#restoring-a-custom-database). Copy the volume only while the server is stopped. Deleting the volume deletes every memory.
 - Only the gateway is reachable from outside. The database's admin port and the search model listen inside the container only.
 
 ## Update
 
-Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. On its next start the server updates the database schema and keeps your memories. On Railway, take a volume backup first. Going back to an older version after an update is not supported.
+Railway can redeploy when this repository changes. On Render, choose **Manual Deploy** when you want the new version. On its next start the server updates the database schema and keeps your memories. Take a backup first. Going back to an older version after an update is not supported.
 
 ## What is not included yet
 
 - The web dashboard. Use your AI app's memory tools.
 - Automatic extraction of memories from raw chats, which needs an AI provider key. Memories your assistant saves on purpose, message search and recall all work.
 - Links to download stored files.
-- A built-in backup to storage outside your host.
+- Built-in backups. See [Keep it safe](#keep-it-safe).
 
 ## Troubleshooting
 
@@ -84,4 +86,4 @@ Railway can redeploy when this repository changes. On Render, choose **Manual De
 
 ## Licences
 
-Memory Crystal is MIT licensed (see `LICENSE`). The build also downloads Ollama (MIT) and nomic-embed-text (Apache-2.0). On first start the server downloads Convex's own backend release, which is under FSL-1.1-Apache-2.0: free to run for yourself, but not for offering a competing database service. This repository contains no copy of it.
+Memory Crystal is MIT licensed (see `LICENSE`). The build also downloads Ollama (MIT) and two search models: EmbeddingGemma, under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms), which allow commercial use with some use restrictions, and nomic-embed-text (Apache-2.0), which servers created before EmbeddingGemma keep using. On first start the server downloads Convex's own backend release, which is under FSL-1.1-Apache-2.0: free to run for yourself, but not for offering a competing database service. This repository contains no copy of it.

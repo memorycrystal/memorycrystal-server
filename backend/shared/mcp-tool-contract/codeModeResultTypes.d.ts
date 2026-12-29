@@ -17,7 +17,7 @@ type MemoryCategory = "decision" | "lesson" | "person" | "rule" | "event" | "fac
 interface RecallMemory {
   memoryId: string;
   title: string;
-  /** At most 600 characters (500 for whatDoIKnow and whyDidWe, 400 for preflight); see truncated. */
+  /** At most 600 characters (500 for whatDoIKnow and whyDidWe, 400 for preflight, 200 for wake); see truncated. */
   content: string;
   /** Set when content was cut; crystal.getMemory returns the full text. */
   truncated?: true;
@@ -38,7 +38,7 @@ interface RecallMemory {
 interface RecallMessage {
   messageId: string;
   role: string;
-  /** At most 200 characters, secrets redacted. */
+  /** At most 200 characters (300 for recent and searchMessages, 150 for wake), secrets redacted. */
   content: string;
   channel?: string;
   sessionKey?: string;
@@ -104,3 +104,149 @@ interface WhyDidWeFallback {
 
 /** Decision memories as a RecallResult, or a WhyDidWeFallback when none matched; test with "fallbackMemories" in result. */
 type WhyDidWeResult = RecallResult | WhyDidWeFallback;
+
+interface BuildInfo {
+  commit: string;
+  dirty: boolean;
+  builtAt: string | null;
+  source: string;
+}
+
+/** Authenticated liveness. A plane or check that was not probed says so; it is not a failure. */
+interface HealthResult {
+  ok: boolean;
+  status: string;
+  version: string;
+  computedAt: number;
+  readiness: string;
+  checks: Record<string, string>;
+  planes: Record<string, string>;
+  /** The backend's build; serverBuild is the hosted MCP server's own. */
+  build: BuildInfo;
+  serverBuild?: BuildInfo;
+}
+
+interface AccountStats {
+  total: number;
+  archived: number;
+  /** Active memories per store. */
+  byStore: Record<string, number>;
+  apiKeyLabel: string | null;
+  account: { userId: string; email: string | null; name: string | null };
+}
+
+interface CheckpointList {
+  checkpoints: {
+    id: string;
+    label: string;
+    description?: string;
+    createdAt: number;
+    channel?: string;
+    sessionKey?: string;
+    semanticSummary?: string;
+    tags: string[];
+    memoryCount: number;
+  }[];
+  /** Checkpoints this tier keeps, and how many exist now. */
+  allowance: number;
+  retainedCount: number;
+  snapshotCap: number;
+  tier: string;
+}
+
+interface CreatedCheckpoint {
+  ok: true;
+  id: string;
+  memoryCount: number;
+  allowance: number;
+  retainedCount: number;
+  snapshotCap: number;
+  tier: string;
+}
+
+/** CheckpointList for mode "list", else CreatedCheckpoint. */
+type CheckpointResult = CheckpointList | CreatedCheckpoint;
+
+interface WakeResult {
+  briefing: string;
+  lastCheckpoint: { label: string; createdAt: number } | null;
+  /** At most 5 of each. */
+  recentMemories: RecallMemory[];
+  recentMessages: RecallMessage[];
+}
+
+interface MessagesResult {
+  messages: RecallMessage[];
+  /** searchMessages only. Pass nextOffset as offset for the next page. */
+  pagination?: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
+}
+
+interface RememberedMemory {
+  ok: true;
+  id: string;
+  /** At most 3 similar memories that already exist. */
+  relatedExisting?: { memoryId: string; title: string; createdAt: number }[];
+  contradictionCheck?: unknown;
+  freshnessWarning?: unknown;
+}
+
+/** RememberedMemory, or skipped when the backend saved nothing. */
+type RememberResult = RememberedMemory | { ok: true; skipped: true; reason: string };
+
+interface CreatedKnowledgeBase {
+  knowledgeBaseId: string;
+}
+
+interface KnowledgeBase {
+  _id: string;
+  name: string;
+  description?: string;
+  isActive: boolean;
+  memoryCount: number;
+  totalChars?: number;
+  /** Agents that can read it: every agent when absent, none when empty. */
+  agentIds?: string[];
+  scope?: string;
+  sourceType?: string;
+  sourceRole?: string;
+  peerScopePolicy?: "strict" | "permissive";
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface KnowledgeBaseList {
+  knowledgeBases: KnowledgeBase[];
+}
+
+interface KnowledgeBaseMemories {
+  knowledgeBaseId: string;
+  memories: {
+    id: string;
+    title: string;
+    content: string;
+    dedupeKey: string | null;
+    chunkKind: string | null;
+    isKbParent: boolean | null;
+    channel: string | null;
+    createdAt: number;
+  }[];
+  isDone: boolean;
+  /** Pass as cursor for the next page while isDone is false. */
+  continueCursor: string;
+}
+
+interface KnowledgeBaseQueryResult {
+  knowledgeBase: KnowledgeBase;
+  /** Full content, best match first. Also empty when this agent cannot read the knowledge base. */
+  memories: {
+    memoryId: string;
+    title: string;
+    content: string;
+    store: MemoryStore;
+    category: MemoryCategory;
+    tags: string[];
+    createdAt?: number;
+    vectorScore?: number;
+    textMatchScore?: number;
+  }[];
+}

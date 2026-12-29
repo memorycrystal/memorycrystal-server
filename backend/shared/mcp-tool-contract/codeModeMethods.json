@@ -56,10 +56,21 @@
     "crystal_update": "overwrites a memory in place with no recoverable copy"
   },
   "results": {
+    "crystal_checkpoint": "CheckpointResult",
+    "crystal_create_knowledge_base": "CreatedKnowledgeBase",
     "crystal_get_memory": "GetMemoryResult",
+    "crystal_health": "HealthResult",
+    "crystal_list_knowledge_base_memories": "KnowledgeBaseMemories",
+    "crystal_list_knowledge_bases": "KnowledgeBaseList",
     "crystal_preflight": "RecallResult",
+    "crystal_query_knowledge_base": "KnowledgeBaseQueryResult",
     "crystal_recall": "RecallResult",
+    "crystal_recent": "MessagesResult",
+    "crystal_remember": "RememberResult",
+    "crystal_search_messages": "MessagesResult",
+    "crystal_stats": "AccountStats",
     "crystal_trace": "TraceResult",
+    "crystal_wake": "WakeResult",
     "crystal_what_do_i_know": "RecallResult",
     "crystal_why_did_we": "WhyDidWeResult"
   }

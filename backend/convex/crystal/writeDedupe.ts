@@ -14,7 +14,8 @@
 //
 // Merge semantics mirror ltmHygiene cleanup: the OLDER row is canonical, the
 // new row is archived with supersededByMemoryId provenance (reversible), tags
-// and strength fold into the canonical. Every eligible semantic check records
+// and strength fold into the canonical. A new row that adds a number, date, name
+// or negation the canonical lacks is a different fact and is never merged. Every eligible semantic check records
 // a hit or miss; extraction-originated rows carry the extraction run identity.
 
 import { v } from "convex/values";
@@ -34,6 +35,7 @@ import {
 } from "./dashboardTotals";
 import { sha256Hex } from "./crypto";
 import { getMemoryEffectiveText } from "./memoryText";
+import { statesDistinctFact } from "./distinctFacts";
 
 const DEFAULT_THRESHOLD = 0.95;
 const MIN_THRESHOLD = 0.8;
@@ -72,11 +74,13 @@ export type NearDupCandidate = {
   createdAt: number;
   effectiveTextHash: string;
   stampKey?: string | null;
+  /** The new memory holds a number, date, name or negation this one lacks: merging would lose it. */
+  distinctFact?: boolean;
 };
 
 // Pure decision function (unit-tested): pick the canonical an incoming memory
 // should merge into, or null. Same exact channel scope only, active non-KB
-// rows only, score at/above threshold; oldest qualifying row wins so repeated
+// rows only, score at/above threshold, no detail lost; oldest qualifying row wins so repeated
 // restatements keep converging on one canonical.
 export function pickNearDuplicate(
   hits: NearDupHit[],
@@ -91,7 +95,7 @@ export function pickNearDuplicate(
     const candidate = byId.get(hit.id);
     if (!candidate) continue;
     if (candidate.userId !== args.userId) continue;
-    if (candidate.archived || candidate.isKbChunk) continue;
+    if (candidate.archived || candidate.isKbChunk || candidate.distinctFact) continue;
     if ((candidate.channel ?? null) !== (args.channel ?? null)) continue;
     if ((candidate.stampKey ?? null) !== (args.stampKey ?? null)) continue;
     if (!best || candidate.createdAt < best.createdAt) {
@@ -107,12 +111,16 @@ export const getNearDupCandidates = internalQuery({
       memoryId: v.id("crystalMemories"),
       sideId: v.id("crystalMemoryEmbeddings"),
     })),
+    /** The new memory, compared with each hit by statesDistinctFact. */
+    memoryId: v.id("crystalMemories"),
   },
   handler: async (ctx, args): Promise<NearDupCandidate[]> => {
     if (args.scoredHits.length > NEIGHBOR_LIMIT) {
       throw new Error(`getNearDupCandidates accepts at most ${NEIGHBOR_LIMIT} ids per call`);
     }
     const candidates: NearDupCandidate[] = [];
+    const incoming = await ctx.db.get(args.memoryId);
+    const incomingFact = incoming && { title: incoming.title, text: getMemoryEffectiveText(incoming) };
     for (const hit of args.scoredHits) {
       // The side ID is the exact row returned by vectorSearch. Reading it and
       // its parent in one query transaction proves this candidate still
@@ -126,6 +134,7 @@ export const getNearDupCandidates = internalQuery({
         memory.userId !== side.userId ||
         String(memory.knowledgeBaseId ?? "") !== String(side.knowledgeBaseId ?? "")
       ) continue;
+      const effectiveText = getMemoryEffectiveText(memory);
       candidates.push({
         id: String(memory._id),
         sideId: String(side._id),
@@ -134,8 +143,9 @@ export const getNearDupCandidates = internalQuery({
         archived: memory.archived,
         isKbChunk: Boolean(memory.knowledgeBaseId),
         createdAt: memory.createdAt,
-        effectiveTextHash: await sha256Hex(getMemoryEffectiveText(memory)),
+        effectiveTextHash: await sha256Hex(effectiveText),
         stampKey: agentStampKey(memory.metadata),
+        distinctFact: !incomingFact || statesDistinctFact(incomingFact, { title: memory.title, text: effectiveText }),
       });
     }
     return candidates;
@@ -366,7 +376,7 @@ export async function checkAndMergeNearDuplicate(
 
   const candidates: NearDupCandidate[] = await ctx.runQuery(
     internal.crystal.writeDedupe.getNearDupCandidates,
-    { scoredHits: qualifying.map((hit) => ({ memoryId: hit.memoryId, sideId: hit.sideId })) },
+    { memoryId: memory._id, scoredHits: qualifying.map((hit) => ({ memoryId: hit.memoryId, sideId: hit.sideId })) },
   );
   const pick = pickNearDuplicate(
     qualifying.map((hit) => ({ id: String(hit.memoryId), score: hit.score })),

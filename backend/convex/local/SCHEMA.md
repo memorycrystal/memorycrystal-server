@@ -35,7 +35,7 @@ Indexes: `by_keyHash` (hot path).
 Singleton row (`marker: "singleton"`) that binds the local memory index to one
 embedding vector identity (ILL-1633), such as
 `ollama/nomic-embed-text/768-zero-extended/search-prefix-v1` (ILL-1658: the
-suffix marks vectors embedded with Nomic's task prefixes). The internal mutation
+suffix marks vectors embedded with the model's task prefixes). The internal mutation
 `crystal/memoryVectors:claimLocalEmbeddingIndex` writes it once, only while
 `crystalMemories` and `crystalMemoryEmbeddings` are empty. Nothing releases it.
 Afterwards `CRYSTAL_EMBEDDING_PROFILE` must name the claimed identity, and every
@@ -64,7 +64,7 @@ deployments never read or write it.
 |-------|------|-------|
 | `key` | `string` | SHA-256 of identity, digest pin, purpose, user and query text. No text is stored. |
 | `userId` | `string` | Owner, for account purge (`by_user`). |
-| `vector` | `number[]` | The native vector (768 values for nomic-embed-text). |
+| `vector` | `number[]` | The native vector (768 values for nomic-embed-text and embeddinggemma). |
 | `expiresAt` | `number` | ms since epoch. |
 | `seq` | `number` | Insertion order, for oldest-first eviction. |
 

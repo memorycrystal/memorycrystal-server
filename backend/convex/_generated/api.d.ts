@@ -86,6 +86,7 @@ import type * as crystal_distillationModels from "../crystal/distillationModels.
 import type * as crystal_distillationProfiles from "../crystal/distillationProfiles.js";
 import type * as crystal_distillationQueue from "../crystal/distillationQueue.js";
 import type * as crystal_distillationRecovery from "../crystal/distillationRecovery.js";
+import type * as crystal_distinctFacts from "../crystal/distinctFacts.js";
 import type * as crystal_emailCrons from "../crystal/emailCrons.js";
 import type * as crystal_emailDefaults from "../crystal/emailDefaults.js";
 import type * as crystal_emailEngine from "../crystal/emailEngine.js";
@@ -232,6 +233,7 @@ import type * as crystal_userProfiles from "../crystal/userProfiles.js";
 import type * as crystal_vectorlessSweep from "../crystal/vectorlessSweep.js";
 import type * as crystal_verbatimWindowMigration from "../crystal/verbatimWindowMigration.js";
 import type * as crystal_wake from "../crystal/wake.js";
+import type * as crystal_writeConflicts from "../crystal/writeConflicts.js";
 import type * as crystal_writeDedupe from "../crystal/writeDedupe.js";
 import type * as email from "../email.js";
 import type * as eslint_rules_no_public_userid_arg from "../eslint_rules/no_public_userid_arg.js";
@@ -327,6 +329,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/distillationProfiles": typeof crystal_distillationProfiles;
   "crystal/distillationQueue": typeof crystal_distillationQueue;
   "crystal/distillationRecovery": typeof crystal_distillationRecovery;
+  "crystal/distinctFacts": typeof crystal_distinctFacts;
   "crystal/emailCrons": typeof crystal_emailCrons;
   "crystal/emailDefaults": typeof crystal_emailDefaults;
   "crystal/emailEngine": typeof crystal_emailEngine;
@@ -473,6 +476,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/vectorlessSweep": typeof crystal_vectorlessSweep;
   "crystal/verbatimWindowMigration": typeof crystal_verbatimWindowMigration;
   "crystal/wake": typeof crystal_wake;
+  "crystal/writeConflicts": typeof crystal_writeConflicts;
   "crystal/writeDedupe": typeof crystal_writeDedupe;
   email: typeof email;
   "eslint_rules/no_public_userid_arg": typeof eslint_rules_no_public_userid_arg;

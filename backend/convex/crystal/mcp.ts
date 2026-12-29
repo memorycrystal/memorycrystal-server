@@ -18,6 +18,7 @@ import {
 import { createRecallStageTimer } from "./recallTimings";
 import { assertActiveApiKeySlot } from "./apiKeyLimits";
 import { awaitEnqueue, drainEnqueuesAfter } from "./requestEnqueues";
+import { conflictRetryingHttpAction } from "./writeConflicts";
 import {
   httpAction,
   internalAction,
@@ -320,9 +321,10 @@ async function scheduleMutationOrFallback(
 
 // Every MCP handler drains its enqueues before it returns, so request
 // bookkeeping (key last use, audit) and provider outcomes are enqueued while
-// the request carries on.
+// the request carries on. Saves that arrive together write the same totals row,
+// so a mutation that lost to another write runs again instead of failing.
 function mcpHttpAction(handler: (ctx: ActionCtx, request: Request) => Promise<Response>) {
-  return httpAction((ctx, request) => drainEnqueuesAfter(ctx, () => handler(ctx, request)));
+  return conflictRetryingHttpAction((ctx, request) => drainEnqueuesAfter(ctx, () => handler(ctx, request)));
 }
 
 function enqueueBookkeeping(ctx: ActionCtx, ref: any, args: Record<string, unknown>): Promise<void> {
@@ -5202,7 +5204,9 @@ export const mcpReflect = mcpHttpAction(async (ctx, request) => {
     return json(
       {
         error:
-          "Reflection not available: add your OpenRouter API key in Settings",
+          process.env.CRYSTAL_BACKEND === "local"
+            ? "Reflection needs an AI provider key, which this private server does not have. Saving, recall and search work without it."
+            : "Reflection not available: add your OpenRouter API key in Settings",
       },
       503,
     );
@@ -5444,7 +5448,7 @@ export const embedMemory = internalAction({
           const detailed = await embedTextDetailed(providerInput, ctx, {
             userId: memory.userId,
             source: "mcp.embedMemory",
-          }, { quietMissingKey: quiet });
+          }, { quietMissingKey: quiet, title: memory.title });
           if (detailed.ok) {
             vector = detailed.embedding;
           } else if (detailed.reason === "missing_openrouter_key") {
@@ -5465,7 +5469,7 @@ export const embedMemory = internalAction({
           vector = await embedText(providerInput, ctx, {
             userId: memory.userId,
             source: "mcp.embedMemory",
-          });
+          }, { title: memory.title });
         }
       } catch (err) {
         // F8: distinguish quota events from generic failures so we don't retry-storm.
@@ -6081,6 +6085,7 @@ export const backfillEmbeddings = internalAction({
         page: Array<{
           _id: any;
           userId?: string;
+          title?: string;
           content: string;
           hasEmbedding: boolean;
         }>;
@@ -6109,7 +6114,7 @@ export const backfillEmbeddings = internalAction({
           const vec = await embedText(mem.content, ctx, {
             userId: mem.userId,
             source: "mcp.backfillEmbeddings",
-          });
+          }, { title: mem.title });
           if (Array.isArray(vec)) {
             const patchResult = await ctx.runMutation(
               internal.crystal.mcp.patchMemoryEmbedding,
@@ -6155,6 +6160,7 @@ export const listMemoriesPageForEmbeddingBackfill = internalQuery({
       page: await Promise.all((page.page as Array<any>).map(async (memory) => ({
         _id: memory._id,
         userId: memory.userId,
+        title: memory.title,
         content: memory.archived ? "" : getMemoryEffectiveText(memory),
         hasEmbedding: Boolean(await getMemoryVector(ctx, memory._id)),
       }))),
@@ -6332,6 +6338,8 @@ export const mcpForget = mcpHttpAction(async (ctx, request) => {
   }
 
   const permanent = body?.permanent === true;
+  // The audit log keeps the caller's reason, cut short and without secrets.
+  const reason = typeof body?.reason === "string" ? redactSecrets(body.reason.trim()).slice(0, 500) : undefined;
 
   await auditLog(
     ctx,
@@ -6342,6 +6350,7 @@ export const mcpForget = mcpHttpAction(async (ctx, request) => {
       memoryId,
       permanent,
       channel: requestChannel,
+      ...(reason && { reason }),
     },
   );
 

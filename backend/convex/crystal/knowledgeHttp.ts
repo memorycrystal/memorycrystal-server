@@ -1,5 +1,5 @@
 import { rateLimitHeaders } from "./httpAuth";
-import { httpAction } from "../_generated/server";
+import { conflictRetryingHttpAction } from "./writeConflicts";
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { isOrdinaryApiKeyRecord } from "./httpAuth";
@@ -96,7 +96,7 @@ function withShapedMemories<T extends { memories?: unknown }>(result: T): T {
   return { ...result, memories: result.memories.map((memory: any) => shapeMemoryForAgentRead(memory)) };
 }
 
-export const knowledgeBasesRoot = httpAction(async (ctx, request) => {
+export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
@@ -147,7 +147,7 @@ export const knowledgeBasesRoot = httpAction(async (ctx, request) => {
   return json({ error: "Method not allowed" }, 405);
 });
 
-export const knowledgeBasesItem = httpAction(async (ctx, request) => {
+export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
   const { knowledgeBaseId, tail } = parseKnowledgeBaseIdFromPath(request);
@@ -417,7 +417,8 @@ export const knowledgeBasesItem = httpAction(async (ctx, request) => {
   // walk the whole KB to clean/update it, unlike the relevance-capped query).
   if (request.method === "GET" && tail.length === 1 && tail[0] === "memories") {
     const url = new URL(request.url);
-    const limitParam = Number(url.searchParams.get("limit"));
+    const rawLimit = url.searchParams.get("limit")?.trim();
+    const limitParam = rawLimit ? Number(rawLimit) : NaN; // Number(null) is 0, which would mean one row per page
     const limit = Number.isFinite(limitParam)
       ? Math.min(Math.max(Math.trunc(limitParam), 1), 200)
       : 100;

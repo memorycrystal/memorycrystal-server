@@ -3,6 +3,7 @@ const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
 import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
+import { scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
 
 export type RecallRankingCandidate = {
   memoryId: string;
@@ -981,8 +982,8 @@ export type RecallV2RankingOptions = {
    * return allows (ILL-509); it turns on the topical identifier band.
    */
   topicalQuery?: string;
-  /** Local nomic profile only (ILL-1658): see localEmbeddings.localRecallVectorGapLimit. */
-  vectorGapLimit?: number;
+  /** Local Ollama profiles only (ILL-1658): see localEmbeddings.localRecallTuning. Absent, the hosted rules apply. */
+  localTuning?: LocalRecallTuning;
 };
 
 /**
@@ -1094,13 +1095,18 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     !(options.mode === "preflight" && candidate.source === "inference" &&
       (candidate.store === "episodic" || candidate.category === "decision")),
   );
-  const vectorGapFloor = options.vectorGapLimit === undefined ? -Infinity
-    : eligibleCandidates.reduce((best, candidate) => Math.max(best, clamp01(candidate.vectorScore ?? 0)), 0) -
-      options.vectorGapLimit;
+  const tuning = options.localTuning;
+  const rankedVectorScore = (candidate: T) => clamp01(scaleVectorScore(candidate.vectorScore ?? 0, tuning?.vectorScale));
+  const vectorWeight = tuning?.vectorWeight ?? RECALL_V2_CALIBRATION.vectorWeight;
+  const lexicalWeight = tuning?.lexicalWeight ?? RECALL_V2_CALIBRATION.lexicalWeight;
+  const lexicalSupportMinimum = tuning?.lexicalSupportMinimum ?? RECALL_V2_CALIBRATION.lexicalSupportMinimum;
+  const vectorGapFloor = tuning?.vectorGapLimit === undefined ? -Infinity
+    : eligibleCandidates.reduce((best, candidate) => Math.max(best, rankedVectorScore(candidate)), 0) -
+      tuning.vectorGapLimit;
   const scored: V2Scored<T>[] = [];
   for (const candidate of eligibleCandidates) {
     const queryMatch = scoreQueryMatch(analyzed, candidate.title, candidate.topicText ?? candidate.content, candidate.tags);
-    const vectorScore = clamp01(candidate.vectorScore ?? 0);
+    const vectorScore = rankedVectorScore(candidate);
     const textMatchScore = clamp01(Math.max(candidate.textMatchScore ?? 0, queryMatch.lexicalScore));
     const identifierMatchScore = clamp01(Math.max(candidate.identifierMatchScore ?? 0, queryMatch.identifierScore));
     const identifierMatch = Boolean(candidate.identifierMatch || queryMatch.identifierMatch);
@@ -1114,15 +1120,14 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
       ? kbAgentPriority * RECALL_V2_CALIBRATION.kbAgentPriorityWeight
       : 0;
     const exactPhraseMatch = Boolean(candidate.exactPhraseMatch || queryMatch.exactPhraseMatch);
-    const baseRelevance = vectorScore * RECALL_V2_CALIBRATION.vectorWeight +
-      textMatchScore * RECALL_V2_CALIBRATION.lexicalWeight;
+    const baseRelevance = vectorScore * vectorWeight + textMatchScore * lexicalWeight;
     let relevance = clamp01(baseRelevance + identifierBoost);
     const isLowContent = lowContentDistilled(candidate);
     if (isLowContent && !exactPhraseMatch) {
       relevance = Math.min(relevance, RECALL_V2_CALIBRATION.lowContentWeakMaximum);
     }
     if (relevance < RECALL_V2_CALIBRATION.relevanceFloor) continue;
-    const lexicalSupport = textMatchScore > RECALL_V2_CALIBRATION.lexicalSupportMinimum ||
+    const lexicalSupport = textMatchScore > lexicalSupportMinimum ||
       identifierMatch || decisiveIdentifierMatch || exactPhraseMatch;
     if (!lexicalSupport && vectorScore < RECALL_V2_CALIBRATION.vectorFloor) {
       if (counts) counts.belowVectorFloor += 1;
