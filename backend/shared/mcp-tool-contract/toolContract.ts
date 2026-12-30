@@ -396,7 +396,7 @@ export const crystal_forget: ToolContract = {
   trimmer: "none",
   annotations: { destructiveHint: true, readOnlyHint: false },
   input: {
-    memoryId: z.string().describe("The memory ID to archive"),
+    memoryId: z.string().min(1).describe("The memory ID to archive"),
     permanent: z.boolean().optional().describe("Permanently delete instead of archiving"),
     reason: z.string().optional().describe("Optional reason recorded with the archive or delete"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
@@ -631,6 +631,7 @@ export const crystal_import_knowledge: ToolContract = {
     scope: z.string().optional().describe("Tenant or agent group of a base this call creates (npm server only)"),
     chunks: z.array(z.object({
       content: z.string().describe("Chunk content"),
+      title: z.string().optional().describe("Title of the chunk; metadata.title wins when both are given"),
       dedupeKey: z.string().optional().describe("Stable upsert key within this knowledge base"),
       metadata: z.object({
         title: z.string().optional().describe("Title of the chunk"),

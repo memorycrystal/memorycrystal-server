@@ -6,6 +6,7 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
 import { CODE_MODE_RESULT_SCHEMAS, MCP_TOOLS, toolInputSchema, type ToolRoute } from "../contract/toolContract.js";
+import { normalizeCode } from "./guest.js";
 import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeLimits, type CodeModeResult, type CodeModeRunner } from "./runner.js";
 
 export type ToolMode = "classic" | "hybrid";
@@ -280,13 +281,13 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
         limits,
         signal,
       });
-      return executeResult(result, redact);
+      return executeResult(result, redact, parsed.data.code);
     },
   };
 }
 
 /** Compact JSON for a result; never the stats, which ILL-1626 measures separately. Error strings are redacted one by one. */
-function executeResult(result: CodeModeResult, redact: (text: string) => string): CallToolResult {
+function executeResult(result: CodeModeResult, redact: (text: string) => string, code: string): CallToolResult {
   if (!result.ok) {
     const logs = result.logs.length > 0 ? { logs: result.logs.map(redact) } : {};
     return toolError(JSON.stringify({ error: result.code, message: redact(result.error), ...logs }));
@@ -295,5 +296,14 @@ function executeResult(result: CodeModeResult, redact: (text: string) => string)
   if ("truncated" in result) {
     return { content: [{ type: "text", text: JSON.stringify({ truncated: true, totalChars: result.totalChars, preview: result.preview, ...logs }) }] };
   }
-  return { content: [{ type: "text", text: JSON.stringify({ result: result.value ?? null, ...logs }) }] };
+  const hint = result.bodyWithoutValue && !hasReturn(code) ? { hint: MISSING_RETURN_HINT } : {};
+  return { content: [{ type: "text", text: JSON.stringify({ result: result.value ?? null, ...logs, ...hint }) }] };
+}
+
+const MISSING_RETURN_HINT = "The code has no return, so the value of its last line was not sent back. Put return before it.";
+
+const STRINGS_AND_COMMENTS = /(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+
+function hasReturn(code: string): boolean {
+  return /\breturn\b/.test(normalizeCode(code).replace(STRINGS_AND_COMMENTS, (match) => (match.startsWith("/") ? "" : '""')));
 }

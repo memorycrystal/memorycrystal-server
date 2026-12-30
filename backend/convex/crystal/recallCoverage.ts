@@ -81,7 +81,8 @@ export function firstNameTokensFromPersonTitles(
 }
 
 const CODE = /(?<![\p{L}\p{N}_./:,-])\p{Lu}+-\p{N}+(?![\p{L}\p{N}_]|[-./:,][\p{L}\p{N}])/gu;
-const codesNamed = (text: string): string[] => text.normalize("NFKC").match(CODE) ?? [];
+const DASHES = /[\p{Pd}\u2212]/gu;
+const codesNamed = (text: string): string[] => text.normalize("NFKC").replace(DASHES, "-").toUpperCase().match(CODE) ?? [];
 const codePrefix = (code: string) => code.slice(0, code.indexOf("-"));
 
 function topLacksAskedCode(query: string, top: MemoryHit | undefined, memories: MemoryHit[]): boolean {

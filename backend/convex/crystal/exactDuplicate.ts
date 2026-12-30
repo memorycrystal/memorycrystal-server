@@ -1,6 +1,6 @@
 import { agentStampKey, normalizeAgentStamp } from "./agentStamp";
 import { isSameMemory } from "./sameMemory";
-import { getMemoryProjectId, normalizeProjectId } from "./recallEngine/sourceRole";
+import { getMemoryProjectKey, normalizeProjectId } from "./recallEngine/sourceRole";
 import { MAX_TAGS } from "./writeInput";
 
 /**
@@ -8,7 +8,7 @@ import { MAX_TAGS } from "./writeInput";
  * and a merge into a memory without a project would show that project's tags to every other one.
  */
 export function inSameProject(memory: { metadata?: string }, other: { metadata?: string } | null): boolean {
-  return getMemoryProjectId(memory) === getMemoryProjectId(other);
+  return getMemoryProjectKey(memory) === getMemoryProjectKey(other);
 }
 
 /** The tags of two memories together, each once whatever its case, spelled as it was first seen. */

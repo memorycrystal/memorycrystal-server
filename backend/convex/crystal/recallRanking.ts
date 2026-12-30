@@ -4,6 +4,7 @@ const accessRecencyDecayFactor = 0.08;
 import { replacesInRecall, newVersionByTitle } from "./factUpdates";
 import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
+import { getMemoryProjectKey } from "./recallEngine/sourceRole";
 import { joinThousands, scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
 
 export type RecallRankingCandidate = {
@@ -1278,7 +1279,8 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     for (const laneCandidates of topicCandidatesByLane) {
       for (let left = 0; left < laneCandidates.length; left += 1) {
         for (let right = left + 1; right < laneCandidates.length; right += 1) {
-          if (sameTopic(laneCandidates[left], laneCandidates[right]) && (tuning?.updateGapLimit === undefined ||
+          if (sameTopic(laneCandidates[left], laneCandidates[right]) &&
+            inOneProject(scored[laneCandidates[left].index], scored[laneCandidates[right].index]) && (tuning?.updateGapLimit === undefined ||
             versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], askedNumbers, now))) {
             union(laneCandidates[left].index, laneCandidates[right].index);
           }
@@ -1522,6 +1524,10 @@ function anyVersion(
  * repeats the older wording, so the older memory scores higher on its own. Only a close pair changes places; the mark does
  * not depend on the distance.
  */
+function inOneProject(left: RecallRankingCandidate, right: RecallRankingCandidate): boolean {
+  return getMemoryProjectKey(left) === getMemoryProjectKey(right);
+}
+
 function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number): void {
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
@@ -1529,7 +1535,7 @@ function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], 
     .sort((left, right) => (left.createdAt ?? now) - (right.createdAt ?? now));
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
-      if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "")) continue;
+      if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "") || !inOneProject(older, newer)) continue;
       if (!anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
       if (newer.rankScore > older.rankScore || older.rankScore - newer.rankScore > gapLimit) continue;

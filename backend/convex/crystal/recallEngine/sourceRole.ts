@@ -4,6 +4,7 @@ import {
   type SourceRole,
   type SourceRoleSource,
 } from "../recallRanking";
+import { normalizeRepoSlug } from "../projectIdentity";
 
 // mcp.ts keeps no copies of these helpers. It imports parseJsonObject from here
 // and reaches normalizeProjectId through httpFields.normalizeProjectContext.
@@ -35,6 +36,13 @@ export function extractProjectIdFromMetadata(value: unknown): string | undefined
 
 export function getMemoryProjectId(memory: any): string | undefined {
   return normalizeProjectId(memory?.projectId) ?? extractProjectIdFromMetadata(memory?.metadata);
+}
+
+export function getMemoryProjectKey(memory: { repoSlug?: unknown; metadata?: unknown; projectId?: unknown } | null | undefined): string | undefined {
+  const projectId = getMemoryProjectId(memory);
+  if (projectId) return projectId;
+  const repoSlug = normalizeRepoSlug(memory?.repoSlug) ?? normalizeRepoSlug(parseJsonObject(memory?.metadata).repoSlug);
+  return repoSlug ? `repo:${repoSlug.toLowerCase()}` : undefined;
 }
 
 export function resolveKnowledgeBaseSourceRole(kb: any): {

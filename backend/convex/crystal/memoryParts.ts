@@ -15,7 +15,7 @@ import { internalMutation, internalQuery } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { localRecallTuning, resolveLocalEmbeddingProfile, type LocalOllamaProfile } from "./localEmbeddings";
-import { getMemoryEffectiveText } from "./memoryText";
+import { getMemoryEffectiveText, isRawContentTombstone } from "./memoryText";
 import { sha256Hex } from "./crypto";
 
 /** The native vector length of the part index. Every supported local model has it. */
@@ -26,8 +26,9 @@ export const PART_TEXT_MINIMUM = 2_000;
 export const MAIN_VECTOR_CHARS = 4_000;
 const PART_CHARS = 800;
 const PART_OVERLAP = 120;
-/** Enough for the longest memory that a save accepts (50,000 characters). */
-const MAX_PARTS = 120;
+const EARLIEST_CUT = 0.6;
+/** Enough for the longest memory that a save accepts (50,000 characters, up to 100,000 UTF-16 units), even when every part ends early. */
+const MAX_PARTS = Math.ceil(100_000 / (Math.floor(PART_CHARS * EARLIEST_CUT) - PART_OVERLAP)) + 1;
 const PART_SEARCH_LIMIT = 64;
 /** A shorter sentence is embedded together with the next one. */
 const SENTENCE_MINIMUM = 80;
@@ -62,6 +63,12 @@ export function splitIntoSentences(text: string): TextPart[] {
   return parts.length > 1 ? parts : [];
 }
 
+/** The text a memory's parts are cut from: the whole content while retention keeps it, else the text its own vector has. */
+function partText(memory: Doc<"crystalMemories">): string {
+  const content = memory.content?.trim() ?? "";
+  return content && !isRawContentTombstone(content) && !memory.rawContentWipedAt ? content : getMemoryEffectiveText(memory);
+}
+
 /** The parts a memory gets a vector for. Knowledge base chunks are already cut to size. */
 export function memoryParts(memory: { knowledgeBaseId?: unknown }, text: string): TextPart[] {
   if (text.length >= PART_TEXT_MINIMUM) return splitIntoParts(text);
@@ -77,7 +84,7 @@ export function mainVectorText(text: string): string {
 function cutAt(text: string, start: number, size: number): { text: string; end: number } {
   if (start + size >= text.length) return { text: text.slice(start), end: text.length };
   const window = text.slice(start, start + size);
-  const least = Math.floor(size * 0.6);
+  const least = Math.floor(size * EARLIEST_CUT);
   let length = 0;
   for (const boundary of [/\n\s*\n/g, /[.!?](?=\s)|[。!?]|\n/g, /\s/g]) {
     for (const match of window.matchAll(boundary)) length = match.index + match[0].length;
@@ -119,7 +126,7 @@ export async function deleteMemoryParts(ctx: any, memoryId: Id<"crystalMemories"
 export async function refreshMemoryParts(ctx: any, memory: Doc<"crystalMemories">): Promise<void> {
   if (!memoryPartsProfile()) return;
   await deleteMemoryParts(ctx, memory._id);
-  const text = getMemoryEffectiveText(memory);
+  const text = partText(memory);
   if (memoryParts(memory, text).length === 0) return;
   await ctx.scheduler.runAfter(text.length >= PART_TEXT_MINIMUM ? 0 : SENTENCE_DELAY_MS, internal.crystal.memoryPartEmbedder.embedMemoryParts, { memoryIds: [memory._id], attempt: 0 });
 }
@@ -137,7 +144,7 @@ export const partSource = internalQuery({
   handler: async (ctx, { memoryId }) => {
     const memory = await ctx.db.get(memoryId);
     if (!memory || memory.archived) return null;
-    const text = getMemoryEffectiveText(memory);
+    const text = partText(memory);
     const parts = memoryParts(memory, text);
     if (parts.length === 0) return null;
     const textHash = await sha256Hex(text);
@@ -156,7 +163,7 @@ export const replaceMemoryParts = internalMutation({
   },
   handler: async (ctx, { memoryId, textHash, parts }) => {
     const memory = await ctx.db.get(memoryId);
-    if (!memory || memory.archived || (await sha256Hex(getMemoryEffectiveText(memory))) !== textHash) return { written: 0 };
+    if (!memory || memory.archived || (await sha256Hex(partText(memory))) !== textHash) return { written: 0 };
     // The memory's own vector row holds the scope that recall filters by, so both always agree.
     const main = await ctx.db.query("crystalMemoryEmbeddings").withIndex("by_memoryId", (q) => q.eq("memoryId", memoryId)).first();
     if (!main) return { written: 0 };
@@ -191,9 +198,11 @@ export const hydratePartHits = internalQuery({
     excludeKnowledgeBase: v.optional(v.boolean()),
     includeMemory: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<MemoryPartHit[]> => {
+  handler: async (ctx, args): Promise<{ hits: MemoryPartHit[]; stale: Array<Id<"crystalMemories">> }> => {
     if (!args.userId && !args.knowledgeBaseId) throw new Error("recall hydration requires scope");
     const hits = new Map<string, MemoryPartHit>();
+    const hashes = new Map<string, string>();
+    const stale = new Set<Id<"crystalMemories">>();
     // Vector search returns the best part first.
     for (let index = 0; index < args.partIds.length; index += 1) {
       const part = await ctx.db.get(args.partIds[index]);
@@ -204,7 +213,13 @@ export const hydratePartHits = internalQuery({
       if (args.excludeKnowledgeBase && memory.knowledgeBaseId !== undefined) continue;
       if (args.knowledgeBaseId && memory.knowledgeBaseId !== args.knowledgeBaseId) continue;
       const { embedding: _embedding, ...rest } = memory;
-      const text = getMemoryEffectiveText(memory);
+      const text = partText(memory);
+      const textHash = hashes.get(memory._id) ?? (await sha256Hex(text));
+      hashes.set(memory._id, textHash);
+      if (part.textHash !== textHash) {
+        stale.add(memory._id);
+        continue;
+      }
       const sentence = text.length < PART_TEXT_MINIMUM;
       hits.set(part.memoryId, {
         memoryId: memory._id,
@@ -213,7 +228,20 @@ export const hydratePartHits = internalQuery({
         ...(args.includeMemory ? { memory: rest } : {}),
       });
     }
-    return [...hits.values()];
+    return { hits: [...hits.values()], stale: [...stale] };
+  },
+});
+
+/** Parts made from an earlier text of their memory go, and its current text gets new ones. */
+export const refreshStaleParts = internalMutation({
+  args: { memoryIds: v.array(v.id("crystalMemories")) },
+  handler: async (ctx, { memoryIds }) => {
+    for (const memoryId of memoryIds) {
+      const memory = await ctx.db.get(memoryId);
+      if (!memory || memory.archived) continue;
+      const first = await ctx.db.query("localMemoryPartEmbeddings").withIndex("by_memoryId", (q) => q.eq("memoryId", memoryId)).first();
+      if (first && first.textHash !== (await sha256Hex(partText(memory)))) await refreshMemoryParts(ctx, memory);
+    }
   },
 });
 
@@ -237,7 +265,7 @@ export async function searchMemoryParts(
     filter: args.filter,
   });
   if (raw.length === 0) return [];
-  return ctx.runQuery(internal.crystal.memoryParts.hydratePartHits, {
+  const { hits, stale } = await ctx.runQuery(internal.crystal.memoryParts.hydratePartHits, {
     partIds: raw.map((hit: any) => hit._id),
     scores: raw.map((hit: any) => hit._score),
     userId: args.userId,
@@ -245,6 +273,8 @@ export async function searchMemoryParts(
     excludeKnowledgeBase: args.excludeKnowledgeBase,
     ...(args.includeMemory ? { includeMemory: true } : {}),
   });
+  if (stale.length > 0) await ctx.scheduler.runAfter(0, internal.crystal.memoryParts.refreshStaleParts, { memoryIds: stale });
+  return hits;
 }
 
 /**

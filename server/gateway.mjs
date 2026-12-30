@@ -29,7 +29,7 @@ const MCP_API = new Set([
 const API_TREES = ["/api/knowledge-bases", "/api/research"];
 
 /** The MCP address, and two forms of it that apps and older setup instructions use. The bridge itself only knows `/mcp`. */
-const MCP_PATHS = new Set(["/mcp", "/mcp/", "/api/mcp"]);
+const MCP_PATHS = new Set(["/mcp", "/mcp/", "/api/mcp", "/api/mcp/"]);
 
 /** `"bridge"`, `"site"` or null. Only plain paths match: no escapes, empty segments or dot segments reach a backend. */
 export function routeFor(path) {

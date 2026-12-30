@@ -3,8 +3,8 @@
   "name": "memorycrystal-local-backend",
   "version": "0.10.2-server",
   "installerCompatibility": ">=0.8.0-local-first",
-  "createdAt": "2026-12-30T14:35:17.000Z",
-  "sourceDateEpoch": 1798641317,
+  "createdAt": "2026-12-30T17:29:48.000Z",
+  "sourceDateEpoch": 1798651788,
   "requiredPorts": [
     3210,
     3211,
@@ -227,7 +227,7 @@
     },
     {
       "path": "convex/crystal/buildInfo.generated.ts",
-      "sha256": "4aebbcff907d2e2e0e23513f324b186899cfd433b807a437439a1fe8b08ed5d6"
+      "sha256": "e8c0d514b62cb241c2b5e4dc02eb4c874f07e16e9cd8defe0a42e586a875c86d"
     },
     {
       "path": "convex/crystal/buildInfo.ts",
@@ -367,7 +367,7 @@
     },
     {
       "path": "convex/crystal/exactDuplicate.ts",
-      "sha256": "96e3d323a98dda6efa903ad8d1a7654df9620caa02344ba4c97547d048d52e11"
+      "sha256": "dee503acd16295d9f42f59b0410691f3e36fb172bd7355ee60b69cc78764c349"
     },
     {
       "path": "convex/crystal/factUpdates.ts",
@@ -431,7 +431,7 @@
     },
     {
       "path": "convex/crystal/knowledgeHttp.ts",
-      "sha256": "13506ee7056d5136da6c4e745a38d141ca509539528d38b207d843d13812c318"
+      "sha256": "78915f6f44bd52648e74c39bbd4fd06c7ec2e40348be335fdc055e3a8f833960"
     },
     {
       "path": "convex/crystal/leakAudit.ts",
@@ -515,7 +515,7 @@
     },
     {
       "path": "convex/crystal/memoryParts.ts",
-      "sha256": "17a1f6d9de14d48fd5fbb14e7e42374ed288895dd35af7d884a680d6dc0a2509"
+      "sha256": "f77a8f9c40df28fd068f7a199bf91ff18b8a05f34cf9531b88aa715167e5d655"
     },
     {
       "path": "convex/crystal/memoryText.ts",
@@ -599,7 +599,7 @@
     },
     {
       "path": "convex/crystal/recallCoverage.ts",
-      "sha256": "d466c27fd67b1970daca6233e3022704490cd60d02a37880bc7fa3ffcbd561fe"
+      "sha256": "c5935ca931bbae150d3d8f3dd348478b63cbf342e2451ce2e67be3f6b999cc9d"
     },
     {
       "path": "convex/crystal/recallEngine/agentLayer.ts",
@@ -739,7 +739,7 @@
     },
     {
       "path": "convex/crystal/recallEngine/sourceRole.ts",
-      "sha256": "7a567e68a47ae63744ba3c86e138314212d04b88e56d418c82935f1fa90bd419"
+      "sha256": "0553425dab415597d2a794046f8f82218f7e349d2073c461f1066a49385f6071"
     },
     {
       "path": "convex/crystal/recallEngine/topicalQuery.ts",
@@ -767,7 +767,7 @@
     },
     {
       "path": "convex/crystal/recallRanking.ts",
-      "sha256": "2a130325ca7a4368f4ca4b703c830c860ea9bbda1f530ba35efa87c629a6dab0"
+      "sha256": "cfbbc671304d151257d27507aa701eedf50131bdac326e4429583700bf1a97be"
     },
     {
       "path": "convex/crystal/recallScopeBackfill.ts",
@@ -807,7 +807,7 @@
     },
     {
       "path": "convex/crystal/research.ts",
-      "sha256": "cae136298f9b369b82f167c640e90b9f35736d7868d0839754ae4e4a7173d5d4"
+      "sha256": "0684aeb1ba75933bc97d9a43fe6b46982dd4da3dca8a255c0031f9e20d631969"
     },
     {
       "path": "convex/crystal/researchArtifacts.ts",
@@ -907,7 +907,7 @@
     },
     {
       "path": "convex/crystal/writeInput.ts",
-      "sha256": "5ce997c00946ee6831d56fc4e07a7cf790e70fcba14f7ae77b8b15a196155137"
+      "sha256": "e06f5fc1ae7fda23adccf157407d8fceff09667b2f12f023fe18c410cdc89ae2"
     },
     {
       "path": "convex/email.ts",
@@ -1039,11 +1039,11 @@
     },
     {
       "path": "shared/codemode-runner/guest.ts",
-      "sha256": "3e04bac62691972ba56f7786a3d55bd5465951853ee2abea24a61ac7dd6cc5bc"
+      "sha256": "1328b6ebc9b93f593690b2716d141aa069fa18aef43ceebc211a8297a9631b21"
     },
     {
       "path": "shared/codemode-runner/hybrid.ts",
-      "sha256": "ad5637341bf83d30ecf2a23a67a6383283275fc2a6ab5cc2ddd2735278397f87"
+      "sha256": "73bcfada338c431617b6db0beb5d8eb5017d2aaca06afb8c384fe812cb8da4ec"
     },
     {
       "path": "shared/codemode-runner/runner.ts",
@@ -1083,7 +1083,7 @@
     },
     {
       "path": "shared/mcp-tool-contract/toolContract.ts",
-      "sha256": "b6289a2e53bfbd6e51f00156b52deaaecd7f8c59304579bc56a10e329aca486a"
+      "sha256": "a748baac137574f341114bb1e971394c5bcc353211593d9dbdc43939f156d302"
     },
     {
       "path": "shared/telemetry/v1.schema.json",

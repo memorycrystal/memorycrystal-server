@@ -80,6 +80,12 @@ function normalizeBackfillType(value: unknown): "embeddings" | "retired" | null 
   return null;
 }
 
+function chunkMetadata(chunk: { title?: unknown; metadata?: unknown }): Record<string, unknown> | undefined {
+  const metadata = chunk.metadata && typeof chunk.metadata === "object" ? (chunk.metadata as Record<string, unknown>) : undefined;
+  const hasTitle = (value: unknown) => typeof value === "string" && value.trim() !== "";
+  return hasTitle(chunk.title) && !hasTitle(metadata?.title) ? { ...metadata, title: chunk.title } : metadata;
+}
+
 /** The request's chunks. One that cannot be stored refuses the whole request, before anything is written. */
 export function requestChunks(body: any): any[] {
   if (!Array.isArray(body.chunks) || body.chunks.length === 0) throw new HttpInputError("chunks[] is required");
@@ -88,7 +94,7 @@ export function requestChunks(body: any): any[] {
       throw new HttpInputError(`chunks[${index}].content must be text that is not empty`);
     }
   });
-  return body.chunks;
+  return body.chunks.map((chunk: Record<string, unknown>) => ({ ...chunk, metadata: chunkMetadata(chunk) }));
 }
 
 const knowledgeBasesApi = (internal as any).crystal.knowledgeBases;
@@ -394,7 +400,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
     const body = await readJsonObject(request);
     const chunks = requestChunks(body).map((chunk: any) => ({
       content: chunk.content,
-      metadata: chunk.metadata && typeof chunk.metadata === "object" ? chunk.metadata : undefined,
+      metadata: chunk.metadata,
       // Upsert-by-key: replaces the existing chunk with this key in place.
       dedupeKey: typeof chunk.dedupeKey === "string" ? chunk.dedupeKey : undefined,
     }));

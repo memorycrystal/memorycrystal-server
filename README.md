@@ -69,8 +69,11 @@ Put HTTPS in front of it before you use it from another computer: the key travel
 The address is `https://YOUR-DOMAIN/mcp`, and every request needs the header `Authorization: Bearer YOUR_KEY`. The key is the variable `MEMORY_CRYSTAL_API_KEY` in your hosting dashboard, or in the file you made for Docker.
 
 ```bash
-claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header "Authorization: Bearer YOUR_KEY"
+printf 'Key: '; read -rs k; echo
+claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header "Authorization: Bearer $k"
 ```
+
+The first line asks for the key without showing it, so it stays out of your shell history (bash and zsh). In PowerShell 7 on Windows, use `$k = Read-Host -MaskInput Key` instead.
 
 Other apps: add a remote server of type "streamable HTTP" with that address and header. Apps that accept only an address, with no way to send a header, are not supported yet.
 
@@ -105,11 +108,11 @@ The tools appear from each agent's next message. OpenBot has no plugin and no au
 
 ## Good to know
 
-- **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory is then read in short parts, so that a detail near its end is found too. That takes several minutes for the longest ones: measured on one CPU under load, about 1.5 to 2.5 minutes for 20,000 characters and 3.5 to 5.5 minutes for 50,000. Until then recall can miss a detail near the end. The sentences of shorter memories are read one by one as well, which improves the order of results. Recall shows the first 600 characters of a memory and, for a long one, the part that matches as `passage`; read the whole text with `crystal_get_memory`.
-- **Speed.** On one core, an idle server answers a new recall in 0.4 to 0.6 seconds on Render and 0.4 to 0.9 seconds on Railway, and a repeated one in 0.2 to 0.6 seconds, network included. Requests sent at the same moment share the processor: four recalls at once take 1 to 2 seconds each on Render's 1 CPU plan, and up to 3 seconds right after a burst of saves. Choose two or more cores if many agents work at once.
+- **Searchable after a moment.** A memory is stored when the save returns. The search model reads it right after that, usually within a second or two, and a recall sent in that time waits briefly for it. A very long memory is then read in short parts, so that a detail near its end is found too. That takes several minutes for the longest ones: measured on one CPU under load, about 1.5 to 2.5 minutes for 20,000 characters and 3.5 to 5.5 minutes for 50,000. Until then recall can miss a detail near the end. The sentences of shorter memories are read one by one as well, which improves the order of results. Recall shows the first 600 characters of a memory and, for a long one, the part that matches as `passage`; read the whole text with `crystal_get_memory`, or in hybrid mode with `crystal.getMemory` inside `execute`.
+- **Speed.** On one core, an idle server answers a new recall in 0.4 to 0.6 seconds on Render and 0.4 to 0.9 seconds on Railway, and a repeated one in 0.2 to 0.6 seconds, network included. Requests sent at the same moment share the processor: four recalls at once take 1 to 3 seconds each on Render's 1 CPU plan, and up to 4 seconds right after a burst of saves. A save takes up to 0.8 seconds. Choose two or more cores if many agents work at once.
 - **After a crash or a forced stop,** stored memories are safe. One that the model had not read yet appears in recall within about a minute of the restart.
 - **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (long runs of invisible characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
-- **Repeats are merged.** Saving the same title and text again returns the existing memory. Only spaces and one closing full stop may differ; a copy whose text differs only in its closing full stop is archived under the older memory some time after the save, usually seconds. A change in case, punctuation, wording or number format keeps both.
+- **Repeats are merged.** Saving the same title and text again, with the same store, category, channel and project, returns the existing memory. Only spaces and one closing full stop may differ; a copy whose text differs only in its closing full stop is archived under the older memory some time after the save, usually seconds. A change in case, punctuation, wording or number format keeps both.
 
 ## Keep it safe
 

@@ -11,6 +11,8 @@ export const CATEGORY_VALUES: MemoryCategory[] = [
 export const MAX_TITLE_LENGTH = 500;
 export const MAX_CONTENT_LENGTH = 50_000;
 
+export const characterCount = (text: string): number => [...text].length;
+
 /** Why the content scanner refused a write, from an error of any shape, or null for another error. */
 export function memoryBlockedReason(error: unknown): string | null {
   const message = error instanceof Error ? error.message : String(error);
@@ -20,7 +22,7 @@ export function memoryBlockedReason(error: unknown): string | null {
 function textError(name: string, value: unknown, max: number): string | null {
   if (typeof value !== "string") return `${name} must be text`;
   if (!value.trim()) return `${name} must not be empty`;
-  return value.length > max ? `${name} exceeds maximum length of ${max} characters` : null;
+  return characterCount(value) > max ? `${name} exceeds maximum length of ${max} characters` : null;
 }
 
 /** Null when both fields can be stored. A full write needs both; an edit checks only the fields it sends. */
@@ -55,12 +57,12 @@ const MAX_TAG_LENGTH = 100;
 /** Why the tags cannot be stored as sent, or null. */
 export function tagLimitError(value: unknown): string | null {
   const tags = tagList(value) ?? [];
-  if (tags.length <= MAX_TAGS && tags.every((tag) => tag.length <= MAX_TAG_LENGTH)) return null;
+  if (tags.length <= MAX_TAGS && tags.every((tag) => characterCount(tag) <= MAX_TAG_LENGTH)) return null;
   return `a memory takes up to ${MAX_TAGS} tags of ${MAX_TAG_LENGTH} characters`;
 }
 
 /** The part of the tags that fits. */
-export const boundedTags = (tags: string[]): string[] => tags.slice(0, MAX_TAGS).map((tag) => tag.slice(0, MAX_TAG_LENGTH));
+export const boundedTags = (tags: string[]): string[] => tags.slice(0, MAX_TAGS).map((tag) => [...tag].slice(0, MAX_TAG_LENGTH).join(""));
 
 /** Tags from a list, or from one comma-separated string. Undefined when none were sent. */
 export function tagList(value: unknown): string[] | undefined {
