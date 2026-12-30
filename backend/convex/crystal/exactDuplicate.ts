@@ -1,5 +1,5 @@
 import { agentStampKey, normalizeAgentStamp } from "./agentStamp";
-import { statesDistinctFact } from "./distinctFacts";
+import { isSameMemory } from "./sameMemory";
 import { getMemoryProjectId, normalizeProjectId } from "./recallEngine/sourceRole";
 import { MAX_TAGS } from "./writeInput";
 
@@ -81,8 +81,8 @@ export function holdsDetailsOf(
  * First active row in index order (oldest first) whose stamp key equals the
  * write. The equal-key range is read to the end: other stamps are not a bound.
  * userId stays in the index prefix, so another user's row is never a match.
- * The hash ignores the title and upper/lower case, so a row that differs in a
- * way that matters (another person in the title, `-p` and `-P`) is not a match.
+ * The hash ignores the title and upper/lower case; isSameMemory then demands the
+ * same title and text.
  */
 export async function findSameStampExactDuplicate(
   ctx: any,
@@ -117,7 +117,7 @@ export async function findSameStampExactDuplicate(
       (args.metadata === undefined || inSameProject(doc, { metadata: args.metadata })) &&
       (args.tags === undefined || unionTags(doc.tags, args.tags).length <= Math.max(MAX_TAGS, doc.tags?.length ?? 0)) &&
       (args.details === undefined || holdsDetailsOf(doc, args.details)) &&
-      !statesDistinctFact({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
+      isSameMemory({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
     ) return doc;
   }
   return null;

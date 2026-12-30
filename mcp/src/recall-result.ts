@@ -29,13 +29,16 @@ function filterTags(tags: unknown): string[] {
 
 export function trimMemory(memory: any, contentMax = RECALL_MEMORY_CONTENT_MAX) {
   const limited = applyRecallContentLimit(redactSecrets(memory.content), contentMax);
+  const found = typeof memory.passage === "string" ? redactSecrets(memory.passage) : "";
+  const shown = limited.content;
+  const passage = !shown ? found : shown.includes(found) ? "" : found.startsWith(shown) ? found.slice(shown.length).trimStart() : found;
   return {
     _id: memory._id,
     memoryId: memory._id ?? memory.memoryId ?? memory.id,
     title: memory.title,
     content: limited.content,
     ...(limited.truncated ? { truncated: true } : {}),
-    ...(typeof memory.passage === "string" ? { passage: redactSecrets(memory.passage) } : {}),
+    ...(passage ? { passage } : {}),
     store: memory.store,
     category: memory.category,
     tags: filterTags(memory.tags),

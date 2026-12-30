@@ -712,7 +712,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         ? bases.filter((kb) => String(kb?._id || "") === knowledgeBaseId)
         : bases.filter((kb) => typeof kb?.name === "string" && kb.name.trim().toLowerCase() === knowledgeBaseName!.trim().toLowerCase());
       if (matches.length === 0) throw new Error(`Knowledge base not found${knowledgeBaseName ? `: ${knowledgeBaseName}` : ""}`);
-      if (matches.length > 1) throw new Error("Multiple knowledge bases have that name; use knowledgeBaseId");
+      if (matches.length > 1) throw new Error(ambiguousNameMessage(matches));
       const knowledgeBase = matches[0];
 
       let nextAgentIds: string[] | null;
@@ -942,14 +942,16 @@ function mediaType(value: unknown): string {
   return String(value ?? "").split(";", 1)[0].trim().toLowerCase();
 }
 
+const requestsWithBody = new WeakSet<object>();
+
 async function handleMcpRequest(req: Request, res: express.Response) {
   // Only JSON is read. Anything else would reach the SDK without a body and fail there as a server fault.
   if (mediaType(req.headers["content-type"]) !== "application/json") {
     res.status(415).json({ jsonrpc: "2.0", error: { code: -32000, message: "Unsupported Media Type: send Content-Type: application/json." }, id: null });
     return;
   }
-  if (req.body === undefined) {
-    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The request body is empty." }, id: null });
+  if (!requestsWithBody.has(req)) {
+    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The request body is empty: send a JSON-RPC message." }, id: null });
     return;
   }
   if (Array.isArray(req.body) && req.body.length === 0) {
@@ -1025,7 +1027,7 @@ const allowedHosts = [
 // Not the SDK's createMcpExpressApp: its own JSON parser runs first and refuses bodies over 100 KB.
 const app = express();
 app.use(hostHeaderValidation([...new Set(allowedHosts)]));
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "1mb", verify: (req, _res, buf) => { if (buf.length > 0) requestsWithBody.add(req); } }));
 
 /** The method name for the log. Any other text is a caller's own words, which could hold a secret or fake a log line. */
 function loggedMethod(method: unknown): string {

@@ -68,13 +68,11 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
   };
 
   // A web page that names this server cannot use the owner's key against it (DNS rebinding, MCP transport rules). MCP clients
-  // send no Origin. A browser may come from the public domain, from this machine at the gateway's own port, or from a listed origin.
+  // send no Origin. A browser may come from the public domain or a listed origin; without a public domain, also from this machine
+  // at the gateway's own port. The Origin must be written exactly as a browser writes it.
   const origins = new Set([...allowedOrigins, ...(publicDomain ? [`https://${publicDomain.toLowerCase()}`] : [])]);
-  const originAllowed = (origin, localPort) => {
-    const normalized = normalizeOrigin(origin);
-    return normalized !== null && (origins.has(normalized) ||
-      ["localhost", "127.0.0.1", "[::1]"].some((host) => normalized === `http://${host}:${localPort}`));
-  };
+  const originAllowed = (origin, localPort) => normalizeOrigin(origin) === origin && (origins.has(origin) ||
+    (!publicDomain && ["localhost", "127.0.0.1", "[::1]"].some((host) => origin === normalizeOrigin(`http://${host}:${localPort}`))));
 
   const server = createServer((req, res) => {
     // Set below for a browser on an allowed origin, so that it may read the MCP answer.
@@ -123,7 +121,7 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
       if (!originAllowed(req.headers.origin, req.socket.localPort)) {
         return send(403, { jsonrpc: "2.0", error: { code: -32000, message: "This Origin may not use the MCP address. The server owner can add it to MEMORY_CRYSTAL_ALLOWED_ORIGINS." }, id: null });
       }
-      cors = { "access-control-allow-origin": req.headers.origin, "access-control-expose-headers": "mcp-session-id, mcp-protocol-version", vary: "Origin" };
+      cors = { "access-control-allow-origin": normalizeOrigin(req.headers.origin), "access-control-expose-headers": "mcp-session-id, mcp-protocol-version", vary: "Origin" };
       // A browser asks first, without the key, whether it may send the key and a JSON body.
       if (req.method === "OPTIONS") {
         res.writeHead(204, {

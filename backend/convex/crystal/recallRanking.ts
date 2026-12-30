@@ -1320,8 +1320,8 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
 
   if (tuning?.updateGapLimit !== undefined) {
     if (tuning.matchQueryPolarity) preferQueryPolarity(scored, options.query, tuning.updateGapLimit, now);
-    preferAskedNumbers(scored, askedNumbers, tuning.updateGapLimit, now);
     if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now);
+    preferAskedCodes(scored, options.query, tuning.updateGapLimit);
   }
 
   // The only ordering operation in recall v2. Subsequent filters preserve it.
@@ -1384,26 +1384,38 @@ function holdsAskedNumbers(candidate: RecallRankingCandidate, asked: readonly st
   return asked.every((number) => held.has(number));
 }
 
-/**
- * Two memories can say the same thing with other numbers: "carries 17 fasteners" and "carries 71 fasteners". Their
- * vectors hardly differ, so the one with the number in the question goes directly above the other. An update keeps its
- * place above the memory it replaces.
- */
-function preferAskedNumbers<T extends RecallRankingCandidate>(
-  scored: V2Scored<T>[], asked: readonly string[], gapLimit: number, now: number,
-): void {
+const CODE_TOKEN = /[\p{L}\p{N}]+(?:[-./:,_][\p{L}\p{N}]+)*/gu;
+
+function codeTokens(text: string): string {
+  return joinThousands(text.normalize("NFKC")).toLowerCase();
+}
+
+function codesIn(text: string): Set<string> {
+  return new Set((codeTokens(text).match(CODE_TOKEN) ?? []).filter((token) => /\p{N}/u.test(token)));
+}
+
+function textWithoutCodes(candidate: RecallRankingCandidate): string {
+  return codeTokens(candidate.topicText ?? candidate.content).replace(CODE_TOKEN, (token) => (/\p{N}/u.test(token) ? "#" : token));
+}
+
+function preferAskedCodes<T extends RecallRankingCandidate>(scored: V2Scored<T>[], query: string, gapLimit: number): void {
+  const asked = [...codesIn(query)];
   if (asked.length === 0) return;
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
-    .map((candidate) => ({ candidate, holds: holdsAskedNumbers(candidate, asked), words: wordsWithoutNumbers(candidate) }));
-  for (const exact of best.filter(({ holds }) => holds)) {
+    .map((candidate) => ({
+      candidate,
+      codes: codesIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`),
+      words: textWithoutCodes(candidate),
+    }));
+  const onlyIn = (one: (typeof best)[number], other: (typeof best)[number]) =>
+    asked.some((code) => one.codes.has(code) && !other.codes.has(code));
+  for (const exact of best) {
     for (const other of best) {
       const gap = other.candidate.rankScore - exact.candidate.rankScore;
-      if (other.holds || gap < 0 || gap > gapLimit || other.words !== exact.words) continue;
-      const [older, newer] = (exact.candidate.createdAt ?? now) <= (other.candidate.createdAt ?? now)
-        ? [exact.candidate, other.candidate] : [other.candidate, exact.candidate];
-      if (anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      if (other === exact || gap < 0 || gap > gapLimit || other.words !== exact.words) continue;
+      if (!onlyIn(exact, other) || onlyIn(other, exact)) continue;
       exact.candidate.rankScore = other.candidate.rankScore + 0.001;
       exact.candidate.scoreValue = mapRecallRankScoreToClientScore(exact.candidate.rankScore);
     }
@@ -1493,11 +1505,6 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
 /** The lower-case text with every number as "#", punctuation and apostrophes kept. */
 function textWithoutNumbers(candidate: RecallRankingCandidate): string {
   return joinThousands((candidate.topicText ?? candidate.content).normalize("NFKC").toLowerCase()).replace(/\d+(?:[.:]\d+)*/g, "#");
-}
-
-/** The text with every number as "#": equal for two memories that differ only in their numbers. */
-function wordsWithoutNumbers(candidate: RecallRankingCandidate): string {
-  return textWithoutNumbers(candidate).match(/[\p{L}#]+/gu)?.join(" ") ?? "";
 }
 
 /** Tests the memory, and each earlier version of it that is newer than `older`. */

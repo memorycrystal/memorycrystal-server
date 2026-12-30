@@ -209,8 +209,7 @@ export const hydratePartHits = internalQuery({
       hits.set(part.memoryId, {
         memoryId: memory._id,
         score: args.scores[index] ?? 0,
-        // The first part is the start of the content, which every result shows. A short memory is shown whole.
-        ...(sentence ? { sentence: true as const } : part.start > 0 ? { passage: text.slice(part.start, part.end).trim() } : {}),
+        ...(sentence ? { sentence: true as const } : { passage: text.slice(part.start, part.end).trim() }),
         ...(args.includeMemory ? { memory: rest } : {}),
       });
     }
@@ -249,8 +248,9 @@ export async function searchMemoryParts(
 }
 
 /**
- * Each memory once, best first. A long memory keeps its better score, and the passage only when the part won. A sentence
- * of a short memory lifts the memory's score half way to its own: alone it lacks the context that the whole has.
+ * Each memory once, best first. A long memory keeps its better score and always the passage of its best part, which may
+ * lie past the text an answer shows. A sentence of a short memory lifts the memory's score half way to its own: alone it
+ * lacks the context that the whole has.
  */
 export function mergePartHits<T extends { memoryId: Id<"crystalMemories">; score: number }>(
   hits: T[], parts: MemoryPartHit[],
@@ -265,6 +265,7 @@ export function mergePartHits<T extends { memoryId: Id<"crystalMemories">; score
       const score = Math.min(part.score, (part.score + (whole?.score ?? Math.min(least, part.score))) / 2);
       if (!whole || part.score > whole.score) merged.set(String(part.memoryId), { ...(whole ?? part), score });
     } else if (!whole || part.score > whole.score) merged.set(String(part.memoryId), part);
+    else if (part.passage) merged.set(String(part.memoryId), { ...whole, passage: part.passage });
   }
   return [...merged.values()].sort((left, right) => right.score - left.score);
 }

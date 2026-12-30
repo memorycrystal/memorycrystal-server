@@ -205,6 +205,7 @@ function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any
     requestedLimit: state.request.limit,
     query: state.request.query,
     localTuning,
+    codeEvidence: ranked,
   });
   const coverage = diagnose(ranked);
   const limits = localTuning?.weakResultLimit;

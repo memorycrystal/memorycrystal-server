@@ -226,7 +226,7 @@ export const crystal_recall: ToolContract = {
 export const crystal_remember: ToolContract = {
   name: "crystal_remember",
   title: "Remember",
-  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
+  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When a memory with the same title and text is already saved, that memory is returned with deduped: true instead of a second copy; spacing may differ, and so may a closing full stop on the title. A copy whose text differs only in a closing full stop is merged into the older memory shortly after the save. A change in case, punctuation, wording or number format is saved as its own memory. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
   route: { method: "POST", path: "/api/mcp/capture" },
   trimmer: "trimRememberResponse",
   annotations: ADDS,

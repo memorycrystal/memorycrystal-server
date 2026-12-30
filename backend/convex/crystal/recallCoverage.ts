@@ -80,6 +80,17 @@ export function firstNameTokensFromPersonTitles(
   return [...names];
 }
 
+const CODE = /(?<![\p{L}\p{N}_./:,-])\p{Lu}+-\p{N}+(?![\p{L}\p{N}_]|[-./:,][\p{L}\p{N}])/gu;
+const codesNamed = (text: string): string[] => text.normalize("NFKC").match(CODE) ?? [];
+const codePrefix = (code: string) => code.slice(0, code.indexOf("-"));
+
+function topLacksAskedCode(query: string, top: MemoryHit | undefined, memories: MemoryHit[]): boolean {
+  const named = (memory: MemoryHit) => codesNamed(`${memory.title ?? ""} ${memory.content ?? ""}`);
+  const prefixes = new Set(memories.flatMap(named).map(codePrefix));
+  const inTop = new Set(top ? named(top) : []);
+  return codesNamed(query).some((code) => prefixes.has(codePrefix(code)) && !inTop.has(code));
+}
+
 /**
  * Build coverage diagnostics for recall response.
  * Reports quality (strong/weak/none), max relevance scores, and promotion note.
@@ -93,6 +104,7 @@ export function buildCoverageDiagnostics(
     query?: string;
     /** The local model's recall tuning; absent on hosted deployments. */
     localTuning?: LocalRecallTuning;
+    codeEvidence?: MemoryHit[];
   }
 ): CoverageDiagnostics {
   const memoryRelevanceMax =
@@ -121,7 +133,8 @@ export function buildCoverageDiagnostics(
   const requestedIdentifiers = analyzeQuery(options.query ?? "");
   const requiresRequestedIdentifier = requestedIdentifiers.prNumbers.size > 0 || requestedIdentifiers.ticketIds.size > 0;
   const requestedIdentifierMatched = Boolean(top?.requestedPrTicketMatch ?? top?.rankingSignals?.requestedPrTicketMatch);
-  const hasStrongMemory = Boolean(top) &&
+  const otherCode = options.localTuning !== undefined && topLacksAskedCode(options.query ?? "", top, options.codeEvidence ?? memories);
+  const hasStrongMemory = Boolean(top) && !otherCode &&
     topRelevance >= RECALL_V2_CALIBRATION.strongThreshold &&
     (!requiresRequestedIdentifier || requestedIdentifierMatched) &&
     ((topLexical >= RECALL_V2_CALIBRATION.strongLexicalMinimum &&

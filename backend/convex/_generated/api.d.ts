@@ -88,7 +88,6 @@ import type * as crystal_distillationModels from "../crystal/distillationModels.
 import type * as crystal_distillationProfiles from "../crystal/distillationProfiles.js";
 import type * as crystal_distillationQueue from "../crystal/distillationQueue.js";
 import type * as crystal_distillationRecovery from "../crystal/distillationRecovery.js";
-import type * as crystal_distinctFacts from "../crystal/distinctFacts.js";
 import type * as crystal_emailCrons from "../crystal/emailCrons.js";
 import type * as crystal_emailDefaults from "../crystal/emailDefaults.js";
 import type * as crystal_emailEngine from "../crystal/emailEngine.js";
@@ -227,6 +226,7 @@ import type * as crystal_researchHttp from "../crystal/researchHttp.js";
 import type * as crystal_researchTransfer from "../crystal/researchTransfer.js";
 import type * as crystal_retention from "../crystal/retention.js";
 import type * as crystal_salience from "../crystal/salience.js";
+import type * as crystal_sameMemory from "../crystal/sameMemory.js";
 import type * as crystal_scopeReport from "../crystal/scopeReport.js";
 import type * as crystal_secretScrub from "../crystal/secretScrub.js";
 import type * as crystal_seed from "../crystal/seed.js";
@@ -342,7 +342,6 @@ declare const fullApi: ApiFromModules<{
   "crystal/distillationProfiles": typeof crystal_distillationProfiles;
   "crystal/distillationQueue": typeof crystal_distillationQueue;
   "crystal/distillationRecovery": typeof crystal_distillationRecovery;
-  "crystal/distinctFacts": typeof crystal_distinctFacts;
   "crystal/emailCrons": typeof crystal_emailCrons;
   "crystal/emailDefaults": typeof crystal_emailDefaults;
   "crystal/emailEngine": typeof crystal_emailEngine;
@@ -481,6 +480,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/researchTransfer": typeof crystal_researchTransfer;
   "crystal/retention": typeof crystal_retention;
   "crystal/salience": typeof crystal_salience;
+  "crystal/sameMemory": typeof crystal_sameMemory;
   "crystal/scopeReport": typeof crystal_scopeReport;
   "crystal/secretScrub": typeof crystal_secretScrub;
   "crystal/seed": typeof crystal_seed;
