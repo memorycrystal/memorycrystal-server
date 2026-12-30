@@ -152,11 +152,13 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
       let deadline = Infinity;
       const overdue = () => now() >= deadline + graceMs && (fail("timeout", timeoutError, true), true);
 
+      const waitingCalls: Array<() => void> = [];
       const endCall = (callId: number, call: Call) => {
         if (calls.get(callId) !== call) return false;
         calls.delete(callId);
         clearTimeout(call.timer);
         pendingHostCalls -= 1;
+        if (!done) waitingCalls.shift()?.();
         return true;
       };
       const finish = (outcome: CodeModeOutcome, recycle: boolean) => {
@@ -193,7 +195,6 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
         const name = typeof rawName === "string" ? rawName.slice(0, 64) : "";
         if (!allowed.has(name)) return reply(false, `crystal.${name} is not available`);
         if (stats.hostCalls >= limits.maxHostCalls) return reply(false, `host call limit (${limits.maxHostCalls}) reached`);
-        if (calls.size >= limits.maxPendingHostCalls) return reply(false, `too many concurrent host calls (limit ${limits.maxPendingHostCalls})`);
         if (typeof argsJson !== "string" || argsJson.length > limits.maxArgChars) return reply(false, `crystal.${name} arguments exceed ${limits.maxArgChars} characters`);
         let args: unknown;
         try {
@@ -202,11 +203,17 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
           return reply(false, `crystal.${name} arguments are not JSON`);
         }
         if (!args || typeof args !== "object" || Array.isArray(args)) return reply(false, `crystal.${name} takes one object argument`);
+        stats.hostCalls += 1;
+        // Calls over the limit wait for a free place. maxHostCalls bounds how many can wait.
+        const begin = () => startCall(callId, name, args as Record<string, unknown>, reply);
+        if (calls.size >= limits.maxPendingHostCalls) waitingCalls.push(begin);
+        else begin();
+      };
+      const startCall = (callId: number, name: string, args: Record<string, unknown>, reply: (ok: boolean, text: string) => unknown) => {
         // Final boundary, after validation and argument parsing: one monotonic reading decides
         // whether the host is invoked at all, and starts the call's own timeout.
         const started = now();
-        if (started >= deadline) return reply(false, `crystal.${name} was not called: the execution time limit was reached`);
-        stats.hostCalls += 1;
+        if (started >= deadline) return (stats.hostCalls -= 1), reply(false, `crystal.${name} was not called: the execution time limit was reached`);
         pendingHostCalls += 1;
         const ac = new AbortController();
         const timeOut = () => {
@@ -222,7 +229,7 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
           if (now() - started >= limits.hostCallTimeoutMs) return timeOut();
           if (endCall(callId, call)) reply(...make());
         };
-        new Promise((r) => r(host.call(name, args as Record<string, unknown>, { signal: ac.signal }))).then(
+        new Promise((r) => r(host.call(name, args, { signal: ac.signal }))).then(
           (value) => settle(() => serializeReply(name, value, limits)),
           (err) => settle(() => [false, hostError(name, err)]),
         );

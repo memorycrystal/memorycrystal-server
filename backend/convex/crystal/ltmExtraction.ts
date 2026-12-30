@@ -1721,6 +1721,9 @@ export const insertExtractedMemory = internalMutation({
     const existing = await findSameStampExactDuplicate(ctx, {
       userId: args.userId,
       contentHash: args.contentHash,
+      metadata: agentId ? JSON.stringify({ agentId }) : "",
+      // No title: extraction words one afresh each time, so the content alone says whether the fact is known.
+      content: args.content,
       channel: args.channel,
       stampKey: agentStampKey(agentId ? JSON.stringify({ agentId }) : undefined),
     });

@@ -114,7 +114,7 @@ const MAX_DEPTH_EMPTY_PAGES = 3;
 const MAX_DEPTH_TOTAL_BYTES = 4_000_000_000; // ~4 GB estimated reads across calls
 const MAX_DEPTH_TOTAL_WALL_CLOCK_MS = 5 * 60 * 1000;
 const MESSAGE_DOC_FIXED_BYTES = 512;
-// Content is capped at 8,000 chars (messages.ts MAX_CONTENT_LENGTH); UTF-8 can
+// Content is capped at 8,000 chars (messages.ts MAX_MESSAGE_LENGTH); UTF-8 can
 // reach 4 bytes/char, so 2 bytes/char overestimates most content and still
 // stays below the hard ceiling for the pathological multibyte case.
 const MESSAGE_DOC_CONTENT_BYTES_PER_CHAR = 2;

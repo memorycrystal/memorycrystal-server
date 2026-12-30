@@ -8,6 +8,7 @@ import {
   RECALL_ASSET_CONTENT_MAX,
   trimRecallMessage,
   trimRecallMessages,
+  channelHintOf,
 } from "./contract/toolContract.js";
 
 // Excerpts are cut by code point, like recall content, so a cut never leaves half of a surrogate pair.
@@ -34,6 +35,7 @@ export function trimMemory(memory: any, contentMax = RECALL_MEMORY_CONTENT_MAX) 
     title: memory.title,
     content: limited.content,
     ...(limited.truncated ? { truncated: true } : {}),
+    ...(typeof memory.passage === "string" ? { passage: redactSecrets(memory.passage) } : {}),
     store: memory.store,
     category: memory.category,
     tags: filterTags(memory.tags),
@@ -44,6 +46,8 @@ export function trimMemory(memory: any, contentMax = RECALL_MEMORY_CONTENT_MAX) 
     ...(memory.stale === true ? { stale: true } : {}),
     ...(memory.contradicted === true ? { contradicted: true } : {}),
     ...(memory.superseded === true ? { superseded: true } : {}),
+    ...(typeof memory.possiblyOutdatedBy === "string" ? { possiblyOutdatedBy: memory.possiblyOutdatedBy } : {}),
+    ...(typeof memory.channel === "string" ? { channel: memory.channel } : {}),
     // ILL-245 R10: preserve relevance
     ...(typeof memory.relevance === "number" ? { relevance: memory.relevance } : {}),
   };
@@ -68,6 +72,11 @@ function trimAssetContext(asset: any, contentMax = 300) {
   };
 }
 
+/** How well the memories answer the query. Timings, candidate counts and the account stay in the HTTP API's response. */
+function trimCoverage(coverage: any) {
+  return { quality: coverage.quality, note: coverage.note };
+}
+
 export function trimRecallResponse(raw: any, contentMax = RECALL_MEMORY_CONTENT_MAX) {
   return {
     memories: (raw.memories ?? []).map((memory: any) => trimMemory(memory, contentMax)),
@@ -81,7 +90,8 @@ export function trimRecallResponse(raw: any, contentMax = RECALL_MEMORY_CONTENT_
     ...(raw.degradation !== undefined ? { degradation: raw.degradation } : {}),
     ...(raw.retrieval !== undefined ? { retrieval: raw.retrieval } : {}),
     ...(raw.warnings !== undefined ? { warnings: raw.warnings } : {}),
-    ...(raw.diagnostics !== undefined ? { diagnostics: raw.diagnostics } : {}),
+    ...(raw.diagnostics?.coverage ? { diagnostics: { coverage: trimCoverage(raw.diagnostics.coverage) } } : {}),
     ...(raw.counts !== undefined ? { counts: raw.counts } : {}),
+    ...channelHintOf(raw),
   };
 }

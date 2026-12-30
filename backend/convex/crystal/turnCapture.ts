@@ -36,12 +36,15 @@
 // crystal/mcp:writeAuditLog, crystal/apiKeys:touchLastUsedAt) so this route
 // enforces the same contract as the other /api/mcp routes.
 
-import { httpAction, internalMutation, internalQuery } from "../_generated/server";
+import { readJsonObject } from "./httpErrors";
+import { conflictRetryingHttpAction } from "./writeConflicts";
+import { internalMutation, internalQuery } from "../_generated/server";
 import type { ActionCtx } from "../_generated/server";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { sha256Hex } from "./crypto";
-import { isOrdinaryApiKeyRecord } from "./httpAuth";
+import { MAX_MESSAGE_LENGTH, sanitizeUserMessageContent } from "./messages";
+import { isOrdinaryApiKeyRecord, rateLimitHeaders } from "./httpAuth";
 import { normalizeProjectContext } from "./recallEngine/httpFields";
 
 const json = (data: unknown, status = 200) =>
@@ -57,14 +60,6 @@ function extractBearerToken(request: Request): string | null {
   const [scheme, token] = auth.split(" ");
   if (scheme?.toLowerCase() !== "bearer" || !token) return null;
   return token.trim();
-}
-
-async function parseBody(request: Request): Promise<any> {
-  try {
-    return await request.json();
-  } catch {
-    return {};
-  }
 }
 
 async function requireAuth(
@@ -98,14 +93,12 @@ async function withRateLimit(
   );
   if (!result.allowed) {
     return new Response(
-      JSON.stringify({ error: "Rate limit exceeded. Max 60 requests/minute." }),
+      JSON.stringify({ error: "Rate limit exceeded." }),
       {
         status: 429,
         headers: {
           "content-type": "application/json",
-          "Retry-After": "60",
-          "X-RateLimit-Limit": "60",
-          "X-RateLimit-Remaining": "0",
+          ...rateLimitHeaders(result),
         },
       },
     );
@@ -258,14 +251,14 @@ export const captureTurn = internalMutation({
   },
 });
 
-export const turnCapture = httpAction(async (ctx, request) => {
+export const turnCapture = conflictRetryingHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
 
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
 
-  const body = await parseBody(request);
+  const body = await readJsonObject(request);
   const sessionKey = normalizeString(body?.sessionKey);
   const channel = normalizeString(body?.channel);
   const turnId = normalizeString(body?.turnId);
@@ -333,8 +326,14 @@ export const turnCapture = httpAction(async (ctx, request) => {
     );
   }
 
+  // Says which stored messages are shorter than the ones sent, so a caller never loses text without knowing it.
+  const truncatedMessages = [
+    ...(sanitizeUserMessageContent(userMessage).content.length > MAX_MESSAGE_LENGTH ? ["user"] : []),
+    ...(assistantMessage.length > MAX_MESSAGE_LENGTH ? ["assistant"] : []),
+  ];
   const response: Record<string, unknown> = {
     ...result,
+    ...(truncatedMessages.length > 0 ? { truncatedMessages, storedChars: MAX_MESSAGE_LENGTH } : {}),
     extraction: {
       scheduled: false,
       mode: captureMode,

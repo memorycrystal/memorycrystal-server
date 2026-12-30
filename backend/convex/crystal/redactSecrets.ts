@@ -1,6 +1,19 @@
 const SECRET_KEY_NAME = String.raw`(?!(?:[A-Za-z0-9_-]{0,64}token[A-Za-z0-9_-]{0,64}count[A-Za-z0-9_-]{0,64})\b)(?:[A-Za-z0-9_-]{0,64}(?:api[_-]?key|apiKey|token|access[_-]?token|accessToken|refresh[_-]?token|refreshToken|id[_-]?token|idToken|auth[_-]?token|authToken|secret|client[_-]?secret|clientSecret|password|passwd|private[_-]?key|privateKey)[A-Za-z0-9_-]{0,64})`;
 
+// A credential written as a sentence: "the wifi password is ...", "the login for the router is now ...". The value must look
+// like a secret: 6 or more characters without a space, with a digit or a symbol, and not a number with a unit, a date, a
+// path, an address or a host name.
+const SECRET_IN_PROSE = String.raw`\b((?:pass(?:word|code|phrase|wd)?|pwd|login|api key|access key|secret key|token|secret|mot de passe)(?:\s(?:for|of|to|on|at|in|du|de|pour)(?:\s[^\s:=]{1,30}){1,4}?)?(?:\s(?:is|was|est)(?:\s(?:now|currently|still))?|(?:\s(?:is|was|has been))?\s(?:changed|set|reset|updated)\sto|\s?[:=])\s["'\x60]?)`
+  + String.raw`(?![^\s[]{0,64}\[REDACTED|\d+-?[a-z]+\b|\d{4}-\d\d|[~.]{0,2}/|[a-z]{2,10}://|[^\s@]{1,64}@[^\s@]{1,64}\.[a-z]|(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,10}\b(?!\S*[!$%^&*]))`
+  + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,;:!?)]`;
+
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/-{5}BEGIN [A-Z ]{0,40}PRIVATE KEY-{5}[\s\S]*?(?:-{5}END [A-Z ]{0,40}PRIVATE KEY-{5}|$)/g, "[REDACTED_PRIVATE_KEY]"],
+  [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [/\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}/g, "[REDACTED_STRIPE_KEY]"],
+  [/\bxox[a-z]-[A-Za-z0-9-]{10,}/g, "[REDACTED_SLACK_TOKEN]"],
+  [/\bAIza[A-Za-z0-9_-]{30,}/g, "[REDACTED_GOOGLE_KEY]"],
+  [/(\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:@/]{0,100}:)[^\s@/]{1,200}(?=@)/gi, "$1[REDACTED]"],
   [/Bearer\s+[A-Za-z0-9+/_=.-]{8,}/gi, "Bearer [REDACTED]"],
   [/\bsk-(?:proj-)?[A-Za-z0-9_-]{10,}\b/g, "sk-[REDACTED]"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "github_pat_[REDACTED]"],
@@ -8,12 +21,22 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]"],
   [new RegExp(`([?&]${SECRET_KEY_NAME}=)[^&\\s]+`, "gi"), "$1[REDACTED]"],
   [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^"',\\s}\\n]+)`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:\\s*)(?:"[^"]*"|'[^']*'|[^,}\\n]+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(SECRET_IN_PROSE, "gi"), "$1[REDACTED]"],
 ];
 
 export function redactSecrets(text: string): string {
   const normalizedText = typeof text === "string" ? text : "";
   return SECRET_PATTERNS.reduce((current, [pattern, replacement]) => current.replace(pattern, replacement), normalizedText);
+}
+
+/** Says that a memory just saved reads back masked, so a rule about passwords is not lost without anyone noticing. */
+export function maskedOnReadWarning(fields: { title?: unknown; content?: unknown }): string | undefined {
+  const masked = (["title", "content"] as const)
+    .filter((name) => typeof fields[name] === "string" && redactSecrets(fields[name] as string) !== fields[name]);
+  if (masked.length === 0) return undefined;
+  return `Part of the ${masked.join(" and ")} looks like a password, key or token, so agents read ${REDACTED_VALUE} ` +
+    "in its place. If it is not a secret, reword it (for example without the colon). If it is, keep it in a password manager.";
 }
 
 // The literal text each rule writes in place of a secret, with capture-group

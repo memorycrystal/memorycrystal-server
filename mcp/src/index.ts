@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import express, { type Request } from "express";
+import express, { type ErrorRequestHandler, type Request } from "express";
 import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
-import { MCP_TOOLS, toolInputSchema, trimRememberResponse } from "./contract/toolContract.js";
-import { ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
+import { ambiguousNameMessage, channelHintOf, MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
 import { toTextResult } from "./result.js";
@@ -17,15 +17,17 @@ import {
   createHybridTools,
   hostCallRequest,
   HYBRID_CLASSIC_TOOLS,
+  hybridDescription,
   inHostCall,
   HYBRID_TOOLS,
+  executeTimeLimits,
   resolveToolMode,
   structuredToolResult,
   type ToolMode,
 } from "./codemode/hybrid.js";
 
 type ApiRequestOptions = {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
   apiKey?: string;
   body?: unknown;
@@ -93,7 +95,7 @@ async function callMemoryCrystalApi<T>({ method = "POST", path, apiKey, body, si
     );
   }
 
-  const hasBody = method !== "GET";
+  const hasBody = method !== "GET" && method !== "DELETE";
   const response = await fetch(`${getApiBaseUrl()}${path}`, {
     method,
     headers: {
@@ -117,12 +119,18 @@ async function callMemoryCrystalApi<T>({ method = "POST", path, apiKey, body, si
     }
   }
 
+  if (response.status >= 500) {
+    const reason = response.headers.get("x-memory-crystal-failure");
+    console.error(`[memory-crystal] ${method} ${path.split("?")[0]} answered ${response.status}${reason ? `: ${reason}` : ""}`);
+  }
   if (!response.ok) {
     const message =
       typeof payload === "object" && payload !== null && "error" in payload
         ? String((payload as { error: unknown }).error)
         : `${response.status} ${response.statusText}`;
-    throw new Error(`Memory Crystal API error (${response.status}): ${message}`);
+    // The same answer for a wrong ID and for a memory in a channel, so that a caller cannot probe other channels.
+    const hint = message === "Memory not found" ? ". If it was saved with a channel, pass the same channel." : "";
+    throw new Error(`Memory Crystal API error (${response.status}): ${message}${hint}`);
   }
 
   return payload as T;
@@ -147,14 +155,46 @@ function withQuery(path: string, params: Record<string, string | number | boolea
 }
 
 /**
- * A recall-family backend response. In an execute host call (ILL-1649) a response without a memories
- * list is an error, not an empty result, so whyDidWe cannot fall back on it. Classic calls are unchanged.
+ * A backend response that must carry these lists. In an execute host call (ILL-1649) a response
+ * without one is an error, not an empty result. Classic calls are unchanged.
  */
-function recallResponse(raw: unknown): unknown {
-  if (inHostCall() && !Array.isArray((raw as { memories?: unknown } | null)?.memories)) {
-    throw new Error("Memory Crystal returned an unexpected recall response.");
+function requireLists<T>(raw: T, kind: string, ...keys: string[]): T {
+  if (inHostCall() && !keys.every((key) => Array.isArray((raw as Record<string, unknown> | null)?.[key]))) {
+    throw new Error(`Memory Crystal returned an unexpected ${kind} response.`);
   }
   return raw;
+}
+
+/** A recall-family backend response; whyDidWe must not fall back on a malformed one. */
+function recallResponse(raw: unknown): unknown {
+  return requireLists(raw, "recall", "memories");
+}
+
+/** Wrong arguments in words: one "path: message" for each of the first five. */
+function describeIssues(error: z.ZodError): string {
+  return error.issues.slice(0, 5).map((issue) => `${issue.path.join(".") || "arguments"}: ${issue.message}`).join("; ");
+}
+
+/**
+ * Unknown arguments are ignored, not refused, so a client with an older tool list keeps working. The caller is told in a
+ * second text block, because a misspelt filter would otherwise look like an unfiltered result.
+ */
+function withIgnoredArguments(result: CallToolResult, args: unknown, accepted: unknown, known: string[]): CallToolResult {
+  const ignored = droppedKeys(args, accepted);
+  if (ignored.length === 0) return result;
+  const names = ignored.slice(0, 10).map((key) => key.slice(0, 60)).join(", ");
+  const text = `Ignored unknown arguments: ${names}. This tool accepts: ${known.join(", ") || "no arguments"}.`;
+  return { ...result, content: [...result.content, { type: "text", text }] };
+}
+
+/** The paths of keys that the schema dropped, such as `chunks[0].tags`. */
+function droppedKeys(given: unknown, kept: unknown, path = ""): string[] {
+  if (!given || !kept || typeof given !== "object" || typeof kept !== "object") return [];
+  if (Array.isArray(given)) return given.flatMap((item, index) => droppedKeys(item, (kept as unknown[])[index], `${path}[${index}]`));
+  return Object.entries(given).flatMap(([key, value]) => {
+    const name = path ? `${path}.${key}` : key;
+    return Object.hasOwn(kept, key) ? droppedKeys(value, (kept as Record<string, unknown>)[key], name) : [name];
+  });
 }
 
 export function createServer(req: Request, toolMode: ToolMode = resolveToolMode()): McpServer {
@@ -170,20 +210,18 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         tools: {},
       },
       instructions:
-        "Use these tools to search, save, checkpoint, and inspect Memory Crystal data through the hosted API.",
+        "Use these tools to search, save, checkpoint, and inspect Memory Crystal data.",
     }
   );
 
-  // Hybrid only: keep every registration so a tool can be hidden by name and its handler still called.
+  // Every registration is kept by name: the call handler below looks tools up here, and hybrid hides some.
   const registered = new Map<string, RegisteredTool>();
-  if (toolMode === "hybrid") {
-    const register = server.registerTool.bind(server) as (...args: unknown[]) => RegisteredTool;
-    server.registerTool = ((...args: unknown[]) => {
-      const tool = register(...args);
-      registered.set(args[0] as string, tool);
-      return tool;
-    }) as typeof server.registerTool;
-  }
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => RegisteredTool;
+  server.registerTool = ((...args: unknown[]) => {
+    const tool = register(...args);
+    registered.set(args[0] as string, tool);
+    return tool;
+  }) as typeof server.registerTool;
 
   // 1. crystal_recall — Semantic search over memories
   server.registerTool(
@@ -194,7 +232,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_recall.input,
     },
     async ({
-      query, mode, stores, categories, tags, limit, includeArchived, channel, sessionKey,
+      query, mode, stores, categories, tags, limit, channel, sessionKey,
       agentId, agentPool, projectId, repoSlug, scopeToSession, messageLimit, turnId, excludeRecentMessagesMs,
     }) => {
       const raw = recallResponse(await callMemoryCrystalApi({
@@ -202,7 +240,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         apiKey,
         body: {
           query, mode, stores, categories, tags, limit: limit ?? DEFAULT_RECALL_LIMIT,
-          includeArchived, channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId,
+          channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId,
           agentPool: agentPool ?? "layer",
           repoSlug, scopeToSession, messageLimit, turnId, excludeRecentMessagesMs,
         },
@@ -245,7 +283,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         apiKey,
         body: { ...buildWriteRequestBody(args), agentId: resolveAgentId(args.agentId, args.scopeChannel ?? args.channel) },
       });
-      return toTextResult(result);
+      return toTextResult(trimWriteResponse(result));
     }
   );
 
@@ -269,7 +307,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           apiKey,
           body: { ...buildWriteRequestBody(args), agentId: resolveAgentId(args.agentId, args.scopeChannel ?? args.channel) },
         });
-        return toTextResult(result);
+        return toTextResult(trimWriteResponse(result));
       }
     );
   }
@@ -283,13 +321,14 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_recent.input,
     },
     async ({ limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, order }) => {
-      const raw = await callMemoryCrystalApi<any>({
+      const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/recent-messages",
         apiKey,
         body: { limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, order },
-      });
+      }), "message", "messages");
       return toTextResult({
         messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+        ...channelHintOf(raw),
       });
     }
   );
@@ -303,13 +342,16 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_search_messages.input,
     },
     async ({ query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset }) => {
-      const raw = await callMemoryCrystalApi<any>({
+      const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/search-messages",
         apiKey,
         body: { query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset },
-      });
+      }), "message", "messages");
       return toTextResult({
         messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+        // Without it a caller cannot tell a full answer from the first page.
+        ...(raw.pagination ? { pagination: raw.pagination } : {}),
+        ...channelHintOf(raw),
       });
     }
   );
@@ -326,7 +368,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       const raw = recallResponse(await callMemoryCrystalApi({
         path: "/api/mcp/recall",
         apiKey,
-        body: { query: topic, limit, stores, tags, channel, sessionKey, agentId, projectId, repoSlug },
+        body: { query: topic, limit, stores, tags, channel, sessionKey, agentId: resolveAgentId(agentId, channel), projectId, repoSlug },
       }));
       return toTextResult(trimRecallResponse(raw, 500));
     }
@@ -351,7 +393,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           mode: "decision",
           channel,
           sessionKey,
-          agentId,
+          agentId: resolveAgentId(agentId, channel),
           projectId,
           repoSlug,
         },
@@ -369,7 +411,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           mode: "general",
           channel,
           sessionKey,
-          agentId,
+          agentId: resolveAgentId(agentId, channel),
           projectId,
           repoSlug,
         },
@@ -392,13 +434,14 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       title: MCP_TOOLS.crystal_forget.title,
       description: MCP_TOOLS.crystal_forget.description,
       inputSchema: MCP_TOOLS.crystal_forget.input,
+      annotations: MCP_TOOLS.crystal_forget.annotations,
     },
-    async ({ memoryId, permanent, reason, channel, agentId }) => {
+    async ({ memoryId, permanent, reason, channel, agentId, projectId, repoSlug }) => {
       // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
       const result = await callMemoryCrystalApi({
         path: "/api/mcp/forget",
         apiKey,
-        body: { memoryId, permanent, reason, channel, agentId: resolveAgentId(agentId, channel) },
+        body: { memoryId, permanent, reason, channel, agentId: resolveAgentId(agentId, channel), projectId, repoSlug },
       });
       return toTextResult(result);
     }
@@ -430,11 +473,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       description: MCP_TOOLS.crystal_checkpoint.description,
       inputSchema: MCP_TOOLS.crystal_checkpoint.input,
     },
-    async ({ mode, label, description, memoryIds, sessionId, sessionKey, semanticSummary, tags, limit, createdBy, channel }) => {
+    async ({ mode, label, description, memoryIds, sessionId, sessionKey, semanticSummary, tags, limit, createdBy, channel, agentId }) => {
       const result = await callMemoryCrystalApi({
         path: "/api/mcp/checkpoint",
         apiKey,
-        body: { mode, label, description, channel, sessionKey, memoryIds, sessionId, semanticSummary, tags, limit, createdBy },
+        body: { mode, label, description, channel, agentId, sessionKey, memoryIds, sessionId, semanticSummary, tags, limit, createdBy },
       });
       return toTextResult(result);
     }
@@ -449,15 +492,15 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       inputSchema: MCP_TOOLS.crystal_wake.input,
     },
     async ({ channel, agentId }) => {
-      const raw = await callMemoryCrystalApi<any>({
+      const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/wake",
         apiKey,
         body: { channel, agentId: resolveAgentId(agentId, channel) },
-      });
+      }), "wake", "recentMemories", "recentMessages");
       return toTextResult({
         briefing: redactSecrets(raw.briefing),
         lastCheckpoint: raw.lastCheckpoint
-          ? { label: raw.lastCheckpoint.label, createdAt: raw.lastCheckpoint.createdAt }
+          ? { label: redactSecrets(String(raw.lastCheckpoint.label ?? "")), createdAt: raw.lastCheckpoint.createdAt }
           : null,
         recentMemories: (raw.recentMemories ?? []).slice(0, 5).map((m: any) => trimMemory(m, 200)),
         recentMessages: (raw.recentMessages ?? []).slice(0, 5).map((m: any) => trimMessage(m, 150)),
@@ -499,25 +542,17 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       description: MCP_TOOLS.crystal_trace.description,
       inputSchema: MCP_TOOLS.crystal_trace.input,
     },
-    async ({ memoryId, channel, agentId }) => {
+    async ({ memoryId, channel, agentId, projectId, repoSlug }) => {
       try {
         // ILL-319: same resolved agentId as crystal_recall for the by-id gate.
         const result = await callMemoryCrystalApi({
           path: "/api/mcp/trace",
           apiKey,
-          body: { memoryId, channel, agentId: resolveAgentId(agentId, channel) },
+          body: { memoryId, channel, agentId: resolveAgentId(agentId, channel), projectId, repoSlug },
         });
         return toTextResult(result);
       } catch (error) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: `Error: ${error instanceof Error ? error.message : String(error)}`,
-            },
-          ],
-        };
+        return toolErrorResult(error instanceof Error ? error.message : String(error));
       }
     }
   );
@@ -545,15 +580,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         });
         return toTextResult(result);
       } catch (error) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text" as const,
-              text: `Error: ${error instanceof Error ? error.message : String(error)}`,
-            },
-          ],
-        };
+        return toolErrorResult(error instanceof Error ? error.message : String(error));
       }
     }
   );
@@ -573,7 +600,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         body: {
           name,
           description,
-          scope,
+          scope: scope ?? channel,
           sourceType,
           sourceRole,
           agentIds: agentIds ?? (agentId ? [agentId] : undefined),
@@ -599,7 +626,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         path: withQuery("/api/knowledge-bases", { includeInactive, scope: scope ?? channel, agentId }),
         apiKey,
       });
-      return toTextResult(result);
+      return toTextResult(trimKnowledgeResponse(result));
     }
   );
 
@@ -608,11 +635,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
   async function resolveKnowledgeBaseId(id?: string, name?: string, visibleTo: { scope?: string; agentId?: string } = {}): Promise<string> {
     if (id) return id;
     if (!name?.trim()) throw new Error("knowledgeBaseId or knowledgeBaseName is required");
-    const result = await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string }> }>({
+    const result = requireLists(await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string; scope?: string; isActive?: boolean }> }>({
       method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId }), apiKey,
-    });
+    }), "knowledge base", "knowledgeBases");
     const matches = (result.knowledgeBases ?? []).filter(kb => kb.name.trim().toLowerCase() === name.trim().toLowerCase());
-    if (matches.length > 1) throw new Error("Ambiguous name; use knowledgeBaseId");
+    if (matches.length > 1) throw new Error(ambiguousNameMessage(matches));
     if (matches.length === 0) throw new Error("Knowledge base not found");
     return matches[0]._id;
   }
@@ -642,6 +669,20 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         return toTextResult(await callMemoryCrystalApi({ apiKey, path: `/api/knowledge-bases/${encodeURIComponent(id)}/empty` }));
       } catch (error) {
         return toolErrorResult(error instanceof Error ? error.message : "Failed to empty knowledge base");
+      }
+  });
+
+  server.registerTool("crystal_delete_knowledge_base", {
+      title: MCP_TOOLS.crystal_delete_knowledge_base.title,
+      description: MCP_TOOLS.crystal_delete_knowledge_base.description,
+      inputSchema: MCP_TOOLS.crystal_delete_knowledge_base.input,
+      annotations: MCP_TOOLS.crystal_delete_knowledge_base.annotations,
+    }, async ({ knowledgeBaseId, knowledgeBaseName }) => {
+      try {
+        const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName);
+        return toTextResult(await callMemoryCrystalApi({ method: "DELETE", apiKey, path: `/api/knowledge-bases/${encodeURIComponent(id)}` }));
+      } catch (error) {
+        return toolErrorResult(error instanceof Error ? error.message : "Failed to delete knowledge base");
       }
   });
 
@@ -717,7 +758,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
           apiKey,
           body: { query, limit, agentId: resolveAgentId(agentId, channel), channel },
         });
-        return toTextResult(result);
+        return toTextResult(trimKnowledgeResponse(result));
       } catch (error) {
         return toolErrorResult(error instanceof Error ? error.message : "Failed to query knowledge base");
       }
@@ -770,9 +811,9 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     }
   );
 
-  if (toolMode === "hybrid") registerHybridTools(server, registered, apiKey);
+  const hybrid = toolMode === "hybrid" ? registerHybridTools(server, registered, apiKey) : undefined;
   const listed = toolMode === "hybrid"
-    ? [...HYBRID_CLASSIC_TOOLS.map((name) => MCP_TOOLS[name]), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
+    ? [...HYBRID_CLASSIC_TOOLS.map((name) => ({ ...MCP_TOOLS[name], description: hybridDescription(name) })), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
     : Object.values(MCP_TOOLS);
 
   server.server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -786,24 +827,59 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     })),
   }));
 
+  // Not the SDK's handler: it answers wrong arguments with raw validator JSON, and drops unknown ones in silence.
+  const inputs = new Map(listed.map((tool) => [tool.name, z.object(tool.input)]));
+  server.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+    const { name, arguments: args = {} } = request.params;
+    const tool = registered.get(name);
+    const input = inputs.get(name);
+    // The protocol's own error, as its specification asks. Wrong arguments are a tool error, which the model reads and corrects.
+    if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name.slice(0, 100)} not found${hybrid?.hiddenToolHint(name) ?? ""}`);
+    try {
+      const parsed = input.safeParse(args);
+      if (!parsed.success) {
+        throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
+      }
+      const run = tool.handler as (args: unknown, extra: unknown) => CallToolResult | Promise<CallToolResult>;
+      return withIgnoredArguments(await run(parsed.data, extra), args, parsed.data, Object.keys(input.shape));
+    } catch (error) {
+      return toolErrorResult(error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  // The SDK announces tools.listChanged as soon as a tool is registered. Here each request gets its own server and /mcp has
+  // no stream to send that notification on, so the tool list cannot change while a client uses it: do not promise it.
+  // The SDK types getCapabilities as private; it is what the initialize answer reads, and capabilities cannot be removed.
+  const lowLevel = server.server as unknown as { getCapabilities(): ServerCapabilities };
+  const capabilities = lowLevel.getCapabilities.bind(lowLevel);
+  lowLevel.getCapabilities = () => {
+    const { tools, ...rest } = capabilities();
+    if (!tools) return rest;
+    const { listChanged: _neverSent, ...toolCapabilities } = tools;
+    return { ...rest, tools: toolCapabilities };
+  };
+
   return server;
 }
 
 /**
  * Hybrid mode: remove every classic tool but crystal_recall and crystal_remember, so a hidden
  * name is an unknown tool, and add search and execute. execute first verifies the caller's API key
- * with the authenticated health route, then calls the removed handlers with that key after the
+ * with the authenticated health route, unless a gateway in front already did (MCP_CALLER_VERIFIED=1), then calls the removed handlers with that key after the
  * shared runner checks the method and its arguments. Each offered handler's structuredContent is
  * the shape its catalogue declaration names (whyDidWe: WhyDidWeResult, both branches).
  */
 function registerHybridTools(server: McpServer, registered: Map<string, RegisteredTool>, apiKey: string | undefined) {
   const handlers = new Map([...registered].map(([name, tool]) => [name, tool.handler as (args: unknown, extra: unknown) => unknown]));
   for (const [name, tool] of registered) {
-    if (!HYBRID_CLASSIC_TOOLS.includes(name)) tool.remove();
+    if (HYBRID_CLASSIC_TOOLS.includes(name)) continue;
+    tool.remove();
+    registered.delete(name);
   }
   const hybrid = createHybridTools({
     catalogue: CODE_MODE_CATALOGUE,
-    admit: async (signal) => {
+    redact: redactSecrets,
+    admit: process.env.MCP_CALLER_VERIFIED === "1" ? undefined : async (signal) => {
       await callMemoryCrystalApi({ path: MCP_TOOLS.crystal_health.route.path, apiKey, body: {}, signal });
     },
     invoke: async (tool, args) => {
@@ -823,27 +899,85 @@ function registerHybridTools(server: McpServer, registered: Map<string, Register
     { title: execute.title, description: execute.description, inputSchema: execute.input, annotations: execute.annotations },
     async (args, extra) => hybrid.execute(args, extra.signal),
   );
+  return hybrid;
 }
 
 /**
- * Normalize a JSON-RPC tools/call request that omits the "arguments" member.
+ * Normalize a JSON-RPC tools/call request that omits the "arguments" member or sends null.
  * Tools without required arguments accept `{}` when arguments is missing.
  * JSON-RPC batch requests (arrays) are handled element-by-element.
  */
 function normalizeMissingArguments(body: unknown): unknown {
-  if (Array.isArray(body)) {
-    return body.map((item) => normalizeMissingArguments(item));
-  }
+  // One level only: a batch holds messages, never batches.
+  return Array.isArray(body) ? body.map(withArguments) : withArguments(body);
+}
+
+function withArguments(body: unknown): unknown {
   if (!body || typeof body !== "object") return body;
   const obj = body as Record<string, unknown>;
   if (obj.method !== "tools/call") return obj;
   if (!("params" in obj) || typeof obj.params !== "object" || obj.params === null) return obj;
   const params = obj.params as Record<string, unknown>;
-  if ("arguments" in params) return obj;
+  if (params.arguments !== undefined && params.arguments !== null) return obj;
   return { ...obj, params: { ...params, arguments: {} } };
 }
 
+/** A tools/call that the SDK would refuse with raw validator JSON and the code for a server fault. */
+function malformedCall(body: unknown): { id: unknown; message: string } | null {
+  for (const item of Array.isArray(body) ? body : [body]) {
+    if (!item || typeof item !== "object" || item.method !== "tools/call" || item.id === undefined) continue;
+    const params = item.params;
+    if (!params || typeof params !== "object" || typeof params.name !== "string" || !params.name) {
+      return { id: item.id, message: "Invalid params: params.name must be the name of a tool." };
+    }
+    if (typeof params.arguments !== "object" || Array.isArray(params.arguments)) {
+      return { id: item.id, message: "Invalid params: params.arguments must be an object." };
+    }
+  }
+  return null;
+}
+
+/** The media type of a header such as Content-Type or one entry of Accept, lower case and without parameters. */
+function mediaType(value: unknown): string {
+  return String(value ?? "").split(";", 1)[0].trim().toLowerCase();
+}
+
 async function handleMcpRequest(req: Request, res: express.Response) {
+  // Only JSON is read. Anything else would reach the SDK without a body and fail there as a server fault.
+  if (mediaType(req.headers["content-type"]) !== "application/json") {
+    res.status(415).json({ jsonrpc: "2.0", error: { code: -32000, message: "Unsupported Media Type: send Content-Type: application/json." }, id: null });
+    return;
+  }
+  if (req.body === undefined) {
+    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The request body is empty." }, id: null });
+    return;
+  }
+  if (Array.isArray(req.body) && req.body.length === 0) {
+    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The batch is empty." }, id: null });
+    return;
+  }
+  // The SDK reports these as a parse error, although the JSON is fine.
+  if (req.method === "POST") {
+    const messages = Array.isArray(req.body) ? req.body : [req.body];
+    const wrong = messages.find((item) => item?.jsonrpc !== "2.0");
+    if (wrong !== undefined) {
+      const id = typeof wrong?.id === "string" || typeof wrong?.id === "number" ? wrong.id : null;
+      res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: 'Invalid request: every message needs "jsonrpc": "2.0".' }, id });
+      return;
+    }
+    const shapeless = messages.find((item) => typeof item.method !== "string" && !("result" in item) && !("error" in item));
+    if (shapeless !== undefined) {
+      const id = typeof shapeless.id === "string" || typeof shapeless.id === "number" ? shapeless.id : null;
+      res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: 'Invalid request: "method" is missing.' }, id });
+      return;
+    }
+  }
+  const body = normalizeMissingArguments(req.body);
+  const malformed = malformedCall(body);
+  if (malformed) {
+    res.json({ jsonrpc: "2.0", error: { code: ErrorCode.InvalidParams, message: malformed.message }, id: malformed.id });
+    return;
+  }
   const toolMode = resolveToolMode();
   const server = createServer(req, toolMode);
   const transport = new StreamableHTTPServerTransport({
@@ -859,8 +993,7 @@ async function handleMcpRequest(req: Request, res: express.Response) {
       });
     }
     await server.connect(transport);
-    const normalizedBody = normalizeMissingArguments(req.body);
-    await transport.handleRequest(req, res, normalizedBody);
+    await transport.handleRequest(req, res, body);
   } catch (error) {
     if (!res.headersSent) {
       res.status(500).json({
@@ -889,9 +1022,28 @@ const allowedHosts = [
   "127.0.0.1",
   "[::1]",
 ].filter((value): value is string => Boolean(value));
-const app = createMcpExpressApp({ host, allowedHosts: [...new Set(allowedHosts)] });
-
+// Not the SDK's createMcpExpressApp: its own JSON parser runs first and refuses bodies over 100 KB.
+const app = express();
+app.use(hostHeaderValidation([...new Set(allowedHosts)]));
 app.use(express.json({ limit: "1mb" }));
+
+/** The method name for the log. Any other text is a caller's own words, which could hold a secret or fake a log line. */
+function loggedMethod(method: unknown): string {
+  if (method === undefined) return "-";
+  const known = /^(?:initialize|ping|(?:tools|resources|prompts|roots|resources\/templates)\/list|tools\/call|resources\/(?:read|subscribe|unsubscribe)|prompts\/get|completion\/complete|logging\/setLevel|notifications\/[a-z_]{1,20}(?:\/[a-z_]{1,20})?)$/;
+  return typeof method === "string" && known.test(method) ? method : "(unknown method)";
+}
+
+/** The media types an MCP client may name. Everything else in Accept, quoted parameters included, is the client's own text. */
+const LOGGED_ACCEPT_TYPES = ["application/json", "text/event-stream", "application/*", "text/*", "*/*"];
+
+/** The known media types a client accepts, for the log, and "other" when it named anything else. */
+function loggedAccept(accept: string): string {
+  const named = accept.split(",").map(mediaType).filter(Boolean);
+  const known = LOGGED_ACCEPT_TYPES.filter((type) => named.includes(type));
+  const other = named.some((type) => !LOGGED_ACCEPT_TYPES.includes(type)) ? ["other"] : [];
+  return [...known, ...other].join(",") || "(none)";
+}
 
 // MCP client compatibility middleware:
 // 1. Patch Accept header — SDK returns 406 unless both application/json and
@@ -909,13 +1061,12 @@ app.use("/mcp", (req, res, next) => {
   }
 
   // Extract MCP method name from JSON-RPC body (if parsed)
-  const mcpMethod =
-    req.body?.method || (Array.isArray(req.body) ? req.body[0]?.method : undefined) || "-";
+  const mcpMethod = loggedMethod(Array.isArray(req.body) ? req.body[0]?.method : req.body?.method);
   const hasAuth = Boolean(req.headers.authorization);
 
   res.on("finish", () => {
     console.log(
-      `[mcp] ${req.method} ${mcpMethod} accept=${originalAccept || "(none)"} ` +
+      `[mcp] ${req.method} ${mcpMethod} accept=${loggedAccept(originalAccept)} ` +
         `auth=${hasAuth} status=${res.statusCode} content-type=${res.getHeader("content-type") || "-"}`
     );
   });
@@ -945,7 +1096,7 @@ app.get("/health", (_req, res) => {
 
 app.post("/mcp", handleMcpRequest);
 app.get("/mcp", (_req, res) => {
-  res.status(405).json({
+  res.status(405).set("Allow", "POST").json({
     jsonrpc: "2.0",
     error: {
       code: -32000,
@@ -955,7 +1106,7 @@ app.get("/mcp", (_req, res) => {
   });
 });
 app.delete("/mcp", (_req, res) => {
-  res.status(405).json({
+  res.status(405).set("Allow", "POST").json({
     jsonrpc: "2.0",
     error: {
       code: -32000,
@@ -965,9 +1116,33 @@ app.delete("/mcp", (_req, res) => {
   });
 });
 
+/** True for valid JSON that is not an object, such as null or "x", which Express refuses like broken JSON. */
+function isJson(body: unknown): boolean {
+  try {
+    JSON.parse(String(body));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A body that cannot be read (bad JSON, over 1 MB) gets a JSON-RPC error. Express would log it with the body.
+app.use(((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = Number(error?.status) || 500;
+  const [code, message] =
+    error?.type === "entity.too.large" ? [-32600, "The request is larger than 1 MB. Split it into smaller requests."]
+    : error?.type === "entity.parse.failed" && isJson(error.body) ? [-32600, "The request must be a JSON-RPC message object."]
+    : status < 500 ? [-32700, "The request body is not valid JSON."]
+    : [-32603, "Internal server error"];
+  console.error(`[mcp] request failed: status=${status} type=${error?.type ?? error?.name ?? "unknown"}`);
+  res.status(status).json({ jsonrpc: "2.0", error: { code, message }, id: null });
+}) as ErrorRequestHandler);
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // An invalid CRYSTAL_TOOL_MODE stops startup instead of failing every request.
+  // An invalid CRYSTAL_TOOL_MODE or CRYSTAL_EXECUTE_TIMEOUT_MS stops startup instead of failing every request.
   resolveToolMode();
+  executeTimeLimits();
   app.listen(port, host, (error?: Error) => {
     if (error) {
       console.error(`Memory Crystal MCP server failed to listen on ${host}:${port}: ${error.message}`);

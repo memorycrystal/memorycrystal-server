@@ -15,6 +15,7 @@ export function shapeLexicalCandidates(candidates: Array<RecallRankingCandidate 
     createdAt: candidate.createdAt ?? Date.now(),
     source: candidate.source,
     supersededByMemoryId: candidate.supersededByMemoryId,
+    supersedesMemoryId: candidate.supersedesMemoryId,
     knowledgeBaseId: candidate.knowledgeBaseId,
     knowledgeBaseName: candidate.knowledgeBaseName,
     kbAgentPriority: candidate.kbAgentPriority,

@@ -1,6 +1,6 @@
 import { keepAgentLayer, widenAgentText } from "./agentLayer";
 import { isCompactRecallEnabled, resolveRecallContent } from "../memoryText";
-import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../knowledgeBases";
+import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../channelVisibility";
 import { hasPastReferenceIntent, hasRecencyIntent, type RecallRankingCandidate } from "../recallRanking";
 import { markRecallCostDegradation } from "./degradation";
 import { COST_UNIT_BYTES, RECALL_TEXT_INDEX_COUNT } from "../recallBudgetPolicy";
@@ -194,6 +194,7 @@ async function lexicalCandidate(
     createdAt: source.createdAt,
     source: source.source,
     supersededByMemoryId: source.supersededByMemoryId,
+    supersedesMemoryId: source.supersedesMemoryId,
     knowledgeBaseId: source.knowledgeBaseId ? String(source.knowledgeBaseId) : undefined,
     knowledgeBaseName: source.knowledgeBaseName,
     kbAgentPriority: source.kbAgentPriority,

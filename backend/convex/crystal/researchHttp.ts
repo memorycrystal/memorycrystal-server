@@ -1,6 +1,7 @@
 import type { ActionCtx } from "../_generated/server";
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
+import { invalidArgumentField } from "./httpErrors";
 
 const api = (internal as any).crystal;
 const ID_RE = /^[a-z0-9]{10,40}$/;
@@ -45,6 +46,8 @@ function errorResponse(error: unknown): Response {
   if (/bootstrapping|temporarily unavailable/i.test(message)) {
     return json({ error: message, code: "research_temporarily_unavailable", retryable: true }, 503, { "retry-after": "30" });
   }
+  const field = invalidArgumentField(raw);
+  if (field) return json({ error: `Invalid value for ${field}`, code: "research_invalid_request", retryable: false }, 400);
   if (/not found/i.test(message)) return json({ error: message, code: "research_not_found", retryable: false }, 404);
   if (/capacity policy|not enabled|capability|scope/i.test(message)) return json({ error: message, code: "research_forbidden", retryable: false }, 403);
   return json({ error: message, code: "research_invalid_request", retryable: false }, 400);

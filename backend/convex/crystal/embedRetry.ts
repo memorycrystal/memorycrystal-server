@@ -4,9 +4,10 @@
  * interrupted invocation cannot end the chain. The bound is per chain.
  */
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalQuery } from "../_generated/server";
+import { internalAction, internalQuery, type ActionCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
+import { resolveLocalEmbeddingProfile } from "./localEmbeddings";
 import { metric } from "./metrics";
 
 /**
@@ -20,6 +21,16 @@ export const EMBED_RETRY_DELAYS_MS = [
   6 * 60 * 60 * 1000,
   24 * 60 * 60 * 1000,
 ] as const;
+
+/**
+ * With a local model there is no provider bill to protect, and a container that restarts mid-save loses the running
+ * attempt, so the first retry comes sooner. It stays above the model's 30 second deadline: by then the attempt before
+ * it has ended.
+ */
+export const LOCAL_EMBED_RETRY_DELAYS_MS = [45 * 1000, 3 * 60 * 1000, ...EMBED_RETRY_DELAYS_MS] as const;
+
+const retryDelays = (): readonly number[] =>
+  resolveLocalEmbeddingProfile()?.kind === "ollama" ? LOCAL_EMBED_RETRY_DELAYS_MS : EMBED_RETRY_DELAYS_MS;
 
 const RETRYABLE_PROVIDER_STATUSES = new Set([408, 425, 429]);
 
@@ -59,6 +70,58 @@ export const embeddingOwner = internalQuery({
     return { userId: row.userId };
   },
 });
+
+// Every recall reads these, and a save made a moment ago is among the newest.
+const RECENT_JOBS = 40;
+
+/** How many of this user's memories were just saved or changed and are still waiting for their first embedding. */
+export const pendingFirstEmbeddings = internalQuery({
+  args: { userId: v.string() },
+  handler: async (ctx, { userId }): Promise<number> => {
+    const jobs = await ctx.db.system.query("_scheduled_functions").order("desc").take(RECENT_JOBS);
+    const memoryIds = new Set<Id<"crystalMemories">>();
+    for (const job of jobs) {
+      if (job.state.kind !== "pending" && job.state.kind !== "inProgress") continue;
+      if (!/embedRetry(?:\.js)?:ensureEmbedded$/.test(job.name)) continue;
+      const args = job.args[0] as { memoryId: Id<"crystalMemories">; attempt: number };
+      if (args.attempt === 0) memoryIds.add(args.memoryId);
+    }
+    const owners = await Promise.all([...memoryIds].map(async (id) => (await ctx.db.get(id))?.userId));
+    return owners.filter((owner) => owner === userId).length;
+  },
+});
+
+const FRESH_VECTOR_WAIT_MS = 1_500;
+const FRESH_VECTOR_POLL_MS = 60;
+/** More than this is an import, which takes longer than a recall should wait. */
+const FRESH_VECTOR_MAX = 5;
+
+/**
+ * Lets a recall find what was saved a moment before it. The local model embeds one text at a time, so by the time a
+ * query is embedded an earlier save nearly always is too, and only its write is left to wait for. Hosted recall never
+ * waits.
+ */
+export async function awaitFreshVectors(ctx: Pick<ActionCtx, "runQuery">, userId: string): Promise<void> {
+  if (resolveLocalEmbeddingProfile()?.kind !== "ollama") return;
+  const deadline = Date.now() + FRESH_VECTOR_WAIT_MS;
+  for (;;) {
+    const pending = await ctx.runQuery(internal.crystal.embedRetry.pendingFirstEmbeddings, { userId });
+    if (pending === 0 || pending > FRESH_VECTOR_MAX || Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, FRESH_VECTOR_POLL_MS));
+  }
+}
+
+/** Waits for fresh vectors beside the query's own embedding, which takes longer, so the wait seldom adds to a recall. */
+export function besideEmbedding<A extends unknown[], R>(ctx: Pick<ActionCtx, "runQuery">, userId: string, embed: (...args: A) => R) {
+  let waiting: Promise<void> = Promise.resolve();
+  return {
+    embed: (...args: A): R => {
+      waiting = awaitFreshVectors(ctx, userId).catch(() => {});
+      return embed(...args);
+    },
+    ready: () => waiting,
+  };
+}
 
 function errorCode(error: unknown): string | undefined {
   const candidates: unknown[] = [];
@@ -129,10 +192,10 @@ export const ensureEmbedded = internalAction({
   handler: async (ctx, { memoryId, attempt }): Promise<{ outcome: Outcome }> => {
     let successorId: Id<"_scheduled_functions"> | null = null;
     let successorScheduleFailed = false;
-    if (Number.isInteger(attempt) && attempt >= 0 && attempt < EMBED_RETRY_DELAYS_MS.length) {
+    if (Number.isInteger(attempt) && attempt >= 0 && attempt < retryDelays().length) {
       try {
         successorId = await ctx.scheduler.runAfter(
-          EMBED_RETRY_DELAYS_MS[attempt],
+          retryDelays()[attempt],
           internal.crystal.embedRetry.ensureEmbedded,
           { memoryId, attempt: attempt + 1 },
         );

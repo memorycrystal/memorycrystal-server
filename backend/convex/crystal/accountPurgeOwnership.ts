@@ -308,6 +308,7 @@ function vectorContext(d: DeletionContext): MutationCtx {
           for (const table of [
             "crystalMemoryEmbeddingRefs",
             "crystalMemoryEmbeddings",
+            "localMemoryPartEmbeddings",
           ] as const)
             if (d.ctx.db.normalizeId(table, id)) {
               await deleteOwned(d, table, id);

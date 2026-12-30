@@ -1,8 +1,8 @@
 // API-key-authenticated, paginated memory export — GET /api/memories.
 //
 // Unblocks migration / GDPR flows: an operator with a valid API key can page
-// through every non-archived memory scoped to that key's user, with optional
-// store/category/date filters. Reuses the existing API-key auth + rate-limit
+// through every memory scoped to that key's user, with optional store/category/
+// date filters. Archived memories come only with includeArchived=true. Reuses the existing API-key auth + rate-limit
 // helpers (httpAuth.ts, mcp.getApiKeyRecord) so it enforces the same contract
 // as the other /api/mcp routes.
 
@@ -36,7 +36,7 @@ const CATEGORY_VALUES = new Set([
 ]);
 
 function clampPageSize(raw: string | null): number {
-  const n = Number(raw);
+  const n = raw?.trim() ? Number(raw) : NaN; // Number(null) is 0, which would mean one row per page
   if (!Number.isFinite(n)) return DEFAULT_PAGE_SIZE;
   return Math.min(Math.max(Math.trunc(n), 1), MAX_PAGE_SIZE);
 }
@@ -48,7 +48,7 @@ function parseOptionalNumber(raw: string | null): number | undefined {
 }
 
 /**
- * Paginated read of a user's non-archived memories, newest first, with optional
+ * Paginated read of a user's memories, newest first, without archived ones unless `includeArchived` is set, with optional
  * store/category/date filters. Uses the by_user_created index for a stable,
  * cursor-based scan.
  */
@@ -61,6 +61,7 @@ export const listMemoriesForExport = internalQuery({
     category: v.optional(v.string()),
     createdAfter: v.optional(v.number()),
     createdBefore: v.optional(v.number()),
+    includeArchived: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // Index is [userId, createdAt, archived]: eq userId, then range on
@@ -78,9 +79,11 @@ export const listMemoriesForExport = internalQuery({
         }
         return range;
       })
-      .order("desc")
-      .filter((q) => q.eq(q.field("archived"), false));
+      .order("desc");
 
+    if (!args.includeArchived) {
+      query = query.filter((q) => q.eq(q.field("archived"), false));
+    }
     if (args.store) {
       query = query.filter((q) => q.eq(q.field("store"), args.store));
     }
@@ -137,7 +140,7 @@ export const memoriesExport = httpAction(async (ctx, request) => {
     key: `memories-export:${keyHash}`,
   });
   if (!rateLimit.allowed) {
-    return json({ error: "Rate limit exceeded. Max 60 requests/minute." }, 429);
+    return json({ error: "Rate limit exceeded." }, 429);
   }
   ctx.runMutation(internal.crystal.apiKeys.touchLastUsedAt, { keyHash }).catch(() => {});
 
@@ -157,15 +160,24 @@ export const memoriesExport = httpAction(async (ctx, request) => {
   const createdAfter = parseOptionalNumber(params.get("createdAfter") ?? params.get("since"));
   const createdBefore = parseOptionalNumber(params.get("createdBefore") ?? params.get("until"));
 
-  const result = await ctx.runQuery(internal.crystal.memoriesExport.listMemoriesForExport, {
-    userId: keyRecord.userId,
-    cursor: cursor ?? null,
-    pageSize,
-    store: storeRaw,
-    category: categoryRaw,
-    createdAfter,
-    createdBefore,
-  });
+  let result;
+  try {
+    result = await ctx.runQuery(internal.crystal.memoriesExport.listMemoriesForExport, {
+      userId: keyRecord.userId,
+      cursor: cursor || null,
+      pageSize,
+      store: storeRaw,
+      category: categoryRaw,
+      createdAfter,
+      createdBefore,
+      includeArchived: params.get("includeArchived") === "true",
+    });
+  } catch (error) {
+    if (cursor && /cursor/i.test(String((error as Error)?.message))) {
+      return json({ error: "Invalid cursor. Use pagination.cursor from the previous page, or leave it out to start again." }, 400);
+    }
+    throw error;
+  }
 
   return json({
     memories: result.memories,

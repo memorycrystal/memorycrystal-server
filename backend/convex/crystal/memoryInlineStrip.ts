@@ -1,5 +1,6 @@
 /** Verified, counts-only retirement of the legacy inline vector copy. */
 import { ConvexError, v } from "convex/values";
+import { internal } from "../_generated/api";
 import { internalMutation, internalQuery, type QueryCtx } from "../_generated/server";
 import { inlineMemoryVectorsRetired, MEMORY_VECTOR_DIMENSIONS } from "./memoryVectors";
 
@@ -53,6 +54,20 @@ export const stripInlineMemoryEmbeddingsPage = internalMutation({
     const { counts, verified } = await verifyPage(ctx, input);
     for (const memoryId of verified) await ctx.db.patch(memoryId, { embedding: undefined });
     return { ...counts, stripped: verified.length };
+  },
+});
+
+/** Strips every page in the background, one transaction each. A local install starts it once after an upgrade. */
+export const stripInlineMemoryEmbeddingsInBackground = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor = null }): Promise<void> => {
+    if (!inlineMemoryVectorsRetired()) throw new ConvexError("inline vectors not retired");
+    const { counts, verified } = await verifyPage(ctx, { cursor });
+    for (const memoryId of verified) await ctx.db.patch(memoryId, { embedding: undefined });
+    if (counts.isDone) return;
+    await ctx.scheduler.runAfter(0, internal.crystal.memoryInlineStrip.stripInlineMemoryEmbeddingsInBackground, {
+      cursor: counts.continueCursor,
+    });
   },
 });
 

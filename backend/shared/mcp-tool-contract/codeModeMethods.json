@@ -1,5 +1,5 @@
 {
-  "$comment": "Code Mode catalogue input (ILL-1623). Every tool a server registers is either allowed or excluded, never both. Excluded tools delete, overwrite, invalidate or re-scope existing data, and stay classic-only. Result types name declarations in codeModeResultTypes.d.ts; any other method resolves to unknown. Regenerate with node scripts/generate-mcp-tool-catalogue.mjs.",
+  "$comment": "Code Mode catalogue input (ILL-1623). Every tool a server registers is either allowed or excluded, never both. Excluded tools delete, overwrite, invalidate or re-scope existing data, and stay classic-only. Keywords are extra search words for a method, as people say them. Result types name declarations in codeModeResultTypes.d.ts; any other method resolves to unknown. Regenerate with node scripts/generate-mcp-tool-catalogue.mjs.",
   "allowed": {
     "local": [
       "crystal_checkpoint",
@@ -45,6 +45,7 @@
     ]
   },
   "excluded": {
+    "crystal_delete_knowledge_base": "deletes a knowledge base and every memory in it (destructiveHint)",
     "crystal_edit": "overwrites a memory in place with no recoverable copy",
     "crystal_empty_knowledge_base": "deletes every memory in a knowledge base (destructiveHint)",
     "crystal_forget": "archives or permanently deletes a memory",
@@ -55,11 +56,35 @@
     "crystal_supersede": "archives the old memory, invalidating it in favour of a successor",
     "crystal_update": "overwrites a memory in place with no recoverable copy"
   },
+  "keywords": {
+    "crystal_checkpoint": "snapshot milestone save",
+    "crystal_get_memory": "read open full whole",
+    "crystal_health": "status alive ping running",
+    "crystal_recall": "find lookup look search remember question answer",
+    "crystal_recent": "yesterday today latest last talk talked said discuss discussed chat conversation history",
+    "crystal_remember": "add store note write",
+    "crystal_search_messages": "talk talked said say mention mentioned discuss discussed chat conversation history",
+    "crystal_stats": "count many number total usage",
+    "crystal_trace": "source origin came where provenance",
+    "crystal_wake": "start begin briefing context",
+    "crystal_why_did_we": "reason rationale decided decision"
+  },
   "results": {
+    "crystal_checkpoint": "CheckpointResult",
+    "crystal_create_knowledge_base": "CreatedKnowledgeBase",
     "crystal_get_memory": "GetMemoryResult",
+    "crystal_health": "HealthResult",
+    "crystal_list_knowledge_base_memories": "KnowledgeBaseMemories",
+    "crystal_list_knowledge_bases": "KnowledgeBaseList",
     "crystal_preflight": "RecallResult",
+    "crystal_query_knowledge_base": "KnowledgeBaseQueryResult",
     "crystal_recall": "RecallResult",
+    "crystal_recent": "MessagesResult",
+    "crystal_remember": "RememberResult",
+    "crystal_search_messages": "MessagesResult",
+    "crystal_stats": "AccountStats",
     "crystal_trace": "TraceResult",
+    "crystal_wake": "WakeResult",
     "crystal_what_do_i_know": "RecallResult",
     "crystal_why_did_we": "WhyDidWeResult"
   }

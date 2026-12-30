@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
-import { lstat, rename, rm } from "node:fs/promises";
+import { lstat, rename } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,6 +14,7 @@ import { acquireFileLock } from "./lock.mjs";
 import { childEnv, openNoFollow } from "./platform.mjs";
 import { stopProcessGroup, treeSpawnOptions, vcRuntimeHint } from "./processes.mjs";
 import { loopbackGet, waitForIndexReady } from "./readiness.mjs";
+import { removeTree } from "./remove-tree.mjs";
 
 export { DATA_DIR_LAYOUT } from "./data-dir.mjs";
 export { ConvexBackendLifecycleError } from "./errors.mjs";
@@ -160,7 +161,7 @@ class ConvexBackend {
     this.#shutdown ??= (async () => {
       // Kept once the group is gone, so a retry after a failed cleanup never signals its (maybe reused) id again.
       this.#groupStopped ??= await stopProcessGroup(child, { graceMs, killMs, pollMs });
-      await rm(runDir, { recursive: true, force: true }); // this start's own run-XXXXXX
+      await removeTree(runDir); // this start's own run-XXXXXX
       await this.#unlock();
       return this.#groupStopped;
     })().catch((error) => {
@@ -227,7 +228,8 @@ async function start(options) {
       "--instance-name", options.instanceName, "--instance-secret", options.instanceSecret,
       "--local-storage", join(dataDir, DATA_DIR_LAYOUT.storage), "--disable-beacon", join(dataDir, DATA_DIR_LAYOUT.database),
     ];
-    const env = childEnv({ path: options.path ?? process.env.PATH, tmpDir: run.tmpDir });
+    // A busy computer can pause a small query past the database's 1-second limit, which fails the whole request.
+    const env = { ...childEnv({ path: options.path ?? process.env.PATH, tmpDir: run.tmpDir }), DATABASE_UDF_USER_TIMEOUT_SECONDS: "10" };
     const exit = { settled: false };
     try {
       assertLock();
@@ -253,7 +255,7 @@ async function start(options) {
   } catch (error) {
     // A run that cannot be stopped keeps its directory and record; later starts refuse until it is handled by hand.
     const stopError = child && (await stopProcessGroup(child, stopSettings).then(() => null, (e) => e));
-    if (run && !stopError) await rm(run.runDir, { recursive: true, force: true }).catch(() => {});
+    if (run && !stopError) await removeTree(run.runDir).catch(() => {});
     await unlock().catch((unlockError) => {
       if (!lockLost.error) throw unlockError; // a lost lock is reported by the start's own error
     });

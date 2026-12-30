@@ -1,6 +1,7 @@
 import { stableUserId } from "./auth";
 import { agentStampKey, preservedMetadataOrThrow } from "./agentStamp";
-import { findSameStampExactDuplicate } from "./exactDuplicate";
+import { findSameStampExactDuplicate, holdsDetailsOf, inSameProject, unionTags } from "./exactDuplicate";
+import { MAX_TAGS } from "./writeInput";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
 import { internal } from "../_generated/api";
@@ -230,13 +231,22 @@ async function findExactDuplicateMemory(
     source: string;
     contentHash: string;
     stampKey: string | null;
+    metadata?: string;
+    tags?: string[];
+    actionTriggers?: string[];
   },
 ) {
+  const details = { actionTriggers: args.actionTriggers, metadata: args.metadata };
   const hashed = await findSameStampExactDuplicate(ctx, {
     userId: args.userId,
     contentHash: args.contentHash,
+    title: args.title,
+    content: args.content,
     channel: args.channel,
     stampKey: args.stampKey,
+    metadata: args.metadata ?? "",
+    tags: args.tags ?? [],
+    details,
   });
   if (hashed) return hashed;
 
@@ -257,7 +267,10 @@ async function findExactDuplicateMemory(
         memory.content === args.content &&
         (memory.channel ?? null) === (args.channel ?? null) &&
         memory.source === args.source &&
-        agentStampKey(memory.metadata) === args.stampKey
+        agentStampKey(memory.metadata) === args.stampKey &&
+        inSameProject(memory, { metadata: args.metadata }) &&
+        unionTags(memory.tags, args.tags).length <= Math.max(MAX_TAGS, memory.tags?.length ?? 0) &&
+        holdsDetailsOf(memory, details)
     ) ?? null
   );
 }
@@ -293,6 +306,8 @@ export const createMemory = mutation({
       source: args.source ?? "conversation",
       contentHash,
       stampKey: agentStampKey(args.metadata),
+      metadata: args.metadata,
+      tags: args.tags,
     });
 
     if (duplicate) {
@@ -405,14 +420,14 @@ export const createMemoryInternal = internalMutation({
       source: args.source ?? "conversation",
       contentHash,
       stampKey: agentStampKey(args.metadata),
+      metadata: args.metadata,
+      tags: args.tags,
+      actionTriggers: args.actionTriggers,
     });
 
     if (duplicate) {
+      // The duplicate already holds every trigger of this save (findExactDuplicateMemory), so its own list stays whole.
       const existingTags = dedupeTags((duplicate.tags ?? []).concat(args.tags ?? []));
-      const nextActionTriggers =
-        args.actionTriggers !== undefined
-          ? normalizeActionTriggers(args.actionTriggers)
-          : duplicate.actionTriggers;
       const nextStrength = Math.max(duplicate.strength, args.strength ?? duplicate.strength);
       const nextCoreTier = computeCoreTier(existingTags);
       await patchMemoryAndSyncCleanupProjection(ctx, duplicate, {
@@ -424,7 +439,6 @@ export const createMemoryInternal = internalMutation({
         tags: existingTags,
         coreTier: nextCoreTier,
         ...(duplicate.contentHash ? {} : { contentHash }),
-        ...(args.actionTriggers !== undefined ? { actionTriggers: nextActionTriggers } : {}),
       }, now);
       if (nextStrength !== duplicate.strength) {
         await applyDashboardTotalsDelta(
@@ -432,9 +446,6 @@ export const createMemoryInternal = internalMutation({
           userId,
           buildStrengthDelta(duplicate.strength, nextStrength),
         );
-      }
-      if (args.actionTriggers !== undefined && !duplicate.archived) {
-        await replaceMemoryTriggerRows(ctx, userId, duplicate._id, nextActionTriggers, now);
       }
       return duplicate._id;
     }
@@ -665,6 +676,8 @@ export const updateMemory = mutation({
     const existing = await ctx.db.get(args.memoryId);
     if (!existing || existing.userId !== stableUserId(identity.subject)) return null;
 
+    if (args.title !== undefined && !args.title.trim()) throw new Error("title must not be empty");
+    if (args.content !== undefined && !args.content.trim()) throw new Error("content must not be empty");
     if (args.title !== undefined) {
       const scanResult = scanMemoryContent(args.title);
       if (!scanResult.allowed) {
@@ -715,6 +728,13 @@ export const updateMemory = mutation({
     if (args.actionTriggers !== undefined) patch.actionTriggers = normalizeActionTriggers(args.actionTriggers);
     if (args.promotedFrom !== undefined) patch.promotedFrom = args.promotedFrom;
     if (args.checkpointId !== undefined) patch.checkpointId = args.checkpointId;
+    if (contentChanged || args.store !== undefined || args.category !== undefined) {
+      patch.contentHash = await sha256Hex(buildMemoryHashInput({
+        store: nextStore,
+        category: args.category ?? existing.category,
+        content: args.content ?? existing.content,
+      }));
+    }
     if (refreshDerived) {
       patch.salienceScore = undefined;
       await deleteMemoryVector(ctx, args.memoryId);

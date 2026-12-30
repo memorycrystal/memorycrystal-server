@@ -5,7 +5,7 @@ import { request } from "node:http";
 export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
 export const DEFAULT_OLLAMA_MODEL = "nomic-embed-text";
 /** The models ILL-1633 supports (convex/crystal/localEmbeddings.ts) and their native vector length. */
-const MODEL_DIMENSIONS = new Map([["nomic-embed-text", 768], ["nomic-embed-text:latest", 768], ["nomic-embed-text:v1.5", 768]]);
+const MODEL_DIMENSIONS = new Map([["nomic-embed-text", 768], ["nomic-embed-text:latest", 768], ["nomic-embed-text:v1.5", 768], ["embeddinggemma:300m-qat-q8_0", 768]]);
 const PROBE_TEXT = "memorycrystal provider check";
 /** An Ollama manifest digest as /api/tags reports it, and as CRYSTAL_OLLAMA_EMBEDDING_DIGEST (ILL-1651) pins it. */
 export const OLLAMA_DIGEST = /^[0-9a-f]{64}$/;

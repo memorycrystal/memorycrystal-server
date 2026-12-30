@@ -12,7 +12,7 @@ export default defineRailway(() => {
     healthcheckTimeout: 900, // the first start downloads the database program and installs the schema
     replicas: 1, // one database file, so never more than one
     deploy: { requiredMountPath: "/data", restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 10 },
-    volumeMounts: { "/data": { ...data, backupSchedules: ["DAILY"] } },
+    volumeMounts: { "/data": data },
     env: {
       MEMORY_CRYSTAL_API_KEY: { generator: "${{secret(48)}}", description: "The key your AI apps send. Treat it like a password." },
       RAILWAY_DEPLOYMENT_DRAINING_SECONDS: "30",

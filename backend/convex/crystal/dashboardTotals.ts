@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { stableUserId } from "./auth";
+import { localRecallTuning } from "./localEmbeddings";
 
 export const memoryStoreValues = ["sensory", "episodic", "semantic", "procedural", "prospective"] as const;
 export type MemoryStore = (typeof memoryStoreValues)[number];
@@ -299,6 +300,23 @@ export async function writeTotals(
 }
 
 export async function applyDashboardTotalsDelta(ctx: any, userId: string, delta: DashboardTotalsDelta): Promise<void> {
+  // Every save, message and recall changes this one row. On a private server one account makes them all, so writes that
+  // arrive together would keep undoing each other. There the row is updated just after the write, in a short mutation
+  // of its own, which Convex runs exactly once however often it has to retry.
+  if (localRecallTuning()) {
+    if (changesTotals(delta)) await ctx.scheduler.runAfter(0, internal.crystal.dashboardTotalsUpdate.apply, { userId, delta });
+    return;
+  }
+  await applyTotalsDeltaNow(ctx, userId, delta);
+}
+
+function changesTotals(delta: DashboardTotalsDelta): boolean {
+  const { activeMemoriesByStoreDelta, ...rest } = delta;
+  return [...Object.values(rest), ...Object.values(activeMemoriesByStoreDelta ?? {})].some(Boolean);
+}
+
+/** Changes the totals row in the caller's own transaction. */
+export async function applyTotalsDeltaNow(ctx: any, userId: string, delta: DashboardTotalsDelta): Promise<void> {
   const currentRow = await getLatestStoredTotalsRow(ctx, userId);
   const current = currentRow ? normalizeTotals(currentRow) : newEmptyTotals(userId);
   const next = applyDelta(current, delta);

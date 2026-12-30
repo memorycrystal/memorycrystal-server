@@ -13,7 +13,7 @@ export type CatalogueMethod = {
   summary: string;
   /** e.g. "recall(args: RecallArgs): Promise<RecallResult>". */
   signature: string;
-  /** Sorted lowercase search terms from the name, description and parameter names. */
+  /** Sorted lowercase search terms from the name, description, parameter names and codeModeMethods.json keywords. */
   terms: string[];
   /** Shared types the declaration references, dependencies included. */
   types: string[];
@@ -36,8 +36,9 @@ export type CatalogueSearchResult =
   | { mode: "keyword"; matches: CatalogueMatch[]; unknown: string[] };
 
 const STOP_WORDS = new Set([
-  "a", "an", "and", "are", "as", "be", "by", "can", "do", "for", "from", "how", "in", "is", "it", "its",
-  "of", "on", "or", "the", "this", "that", "to", "use", "when", "with", "without",
+  "a", "about", "an", "and", "are", "as", "be", "by", "can", "did", "do", "does", "for", "from", "have", "how", "in",
+  "is", "it", "its", "me", "my", "of", "on", "or", "our", "the", "this", "that", "to", "us", "use", "was", "we", "were",
+  "what", "when", "with", "without",
 ]);
 
 /** Lowercase words of `text`, split at non-alphanumerics and camelCase boundaries, without stop words. */

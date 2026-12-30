@@ -1,7 +1,7 @@
 import {
   AMBIGUOUS_BARE_CHANNEL_SCOPES,
   isNonKnowledgeBaseMemoryVisibleInChannel,
-} from "./knowledgeBases";
+} from "./channelVisibility";
 
 export const UNSCOPED_CHANNEL_SKIP_REASON = "unscoped_channel" as const;
 export const UNSCOPED_CHANNEL_TELEMETRY_KIND = "unscoped_channel" as const;

@@ -4,9 +4,9 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { formatCatalogueSearch, searchCatalogue, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
+import { formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
 import { CODE_MODE_RESULT_SCHEMAS, MCP_TOOLS, toolInputSchema, type ToolRoute } from "../contract/toolContract.js";
-import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeResult, type CodeModeRunner } from "./runner.js";
+import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeLimits, type CodeModeResult, type CodeModeRunner } from "./runner.js";
 
 export type ToolMode = "classic" | "hybrid";
 
@@ -19,6 +19,18 @@ export function resolveToolMode(value: string | undefined = process.env.CRYSTAL_
   if (mode === "" || mode === "classic") return "classic";
   if (mode === "hybrid") return "hybrid";
   throw new Error('CRYSTAL_TOOL_MODE must be "classic" or "hybrid"');
+}
+
+/**
+ * Time for one execute call, and for each host call in it, from CRYSTAL_EXECUTE_TIMEOUT_MS (1,000 to 60,000). Unset keeps the
+ * runner's defaults, which suit a fast hosted backend; a small private server under load needs longer.
+ */
+export function executeTimeLimits(value: string | undefined = process.env.CRYSTAL_EXECUTE_TIMEOUT_MS): Partial<CodeModeLimits> {
+  const text = (value ?? "").trim();
+  if (text === "") return {};
+  const ms = Number(text);
+  if (!Number.isInteger(ms) || ms < 1_000 || ms > 60_000) throw new Error("CRYSTAL_EXECUTE_TIMEOUT_MS must be a whole number from 1000 to 60000");
+  return { timeoutMs: ms, hostCallTimeoutMs: ms };
 }
 
 export const HYBRID_TOOLS = {
@@ -37,7 +49,7 @@ export const HYBRID_TOOLS = {
     name: "execute",
     title: "Run Memory Crystal code",
     description:
-      "Run JavaScript (an async function body or an expression) in a sandbox that calls Memory Crystal as await crystal.<method>(args); find methods with search. Returns the JSON value the code returns. Time, memory and calls are limited, and methods that delete, overwrite or re-scope data are not available.",
+      "Run JavaScript (an async function body or an expression) in a sandbox that calls Memory Crystal as await crystal.<method>(args); find methods with search. Returns the JSON value the code returns, or a preview when it is over 24,000 characters, so return a long text in slices. Time, memory and calls are limited, and methods that delete, overwrite or re-scope data are not available.",
     input: {
       code: z.string().min(1).max(DEFAULT_LIMITS.maxCodeChars).describe("JavaScript that returns a JSON-serializable value."),
     },
@@ -56,8 +68,70 @@ export function hybridToolDefinitions(): Tool[] {
   }));
 }
 
-// The execute host call in progress: its abort signal and the one route its tool may request.
-const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; route: ToolRoute }>();
+const SUPERSEDE_ADVICE = "Use crystal_supersede to replace a stale memory instead of saving a duplicate.";
+const CLASSIC_ONLY_ADVICE = "Correcting or replacing a saved memory needs the classic tool mode.";
+
+/** A classic tool's description as a hybrid server shows it: tools it does not list are named by their execute method. */
+export function hybridDescription(name: string): string {
+  return MCP_TOOLS[name].description
+    .replace(SUPERSEDE_ADVICE, CLASSIC_ONLY_ADVICE)
+    .replace(/\bcrystal_([a-z_]+)\b/g, (tool, rest: string) =>
+      HYBRID_CLASSIC_TOOLS.includes(tool) ? tool : `crystal.${rest.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())} (through execute)`);
+}
+
+/** A catalogue entry whose text names other tools by their execute method, and never one this server leaves out. */
+function offeredEntry(entry: CatalogueMethod, methodOf: ReadonlyMap<string, string>): CatalogueMethod {
+  const rename = (text: string) => text
+    .replace(SUPERSEDE_ADVICE, CLASSIC_ONLY_ADVICE)
+    .replace(/(?<!Classic tool: )\bcrystal_[a-z_]+\b/g, (tool) => {
+      const method = methodOf.get(tool);
+      return method ? `crystal.${method}` : `${tool} (classic tool mode only)`;
+    });
+  return { ...entry, summary: rename(entry.summary), declaration: rename(entry.declaration) };
+}
+
+/** Words that ask for a method execute never offers. */
+const CHANGES_EXISTING = /\b(?:update|edit|correct|change|changing|modify|fix|rename|supersede|replace|forget|delete|remove|archive|empty|import)/i;
+const CLASSIC_ONLY_NOTE = "// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+
+// The execute host call in progress: its abort signal and the tool whose routes it may request.
+const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; tool: string }>();
+
+/** Query keys a tool's own route accepts. Every other route is requested without a query. */
+const ROUTE_QUERY_KEYS: Readonly<Record<string, readonly string[]>> = {
+  crystal_stats: ["channel"],
+  crystal_list_knowledge_bases: ["includeInactive", "scope", "agentId"],
+  crystal_list_knowledge_base_memories: ["limit", "cursor"],
+};
+/** Tools that may also list knowledge bases, to resolve knowledgeBaseName to an id. */
+const NAME_LOOKUP_TOOLS: readonly string[] = ["crystal_list_knowledge_base_memories", "crystal_query_knowledge_base"];
+/** The backend's own id pattern (CONVEX_ID_RE in convex/crystal/knowledgeHttp.ts); no other text can fill :id. */
+const ROUTE_ID = /^[a-z0-9]{10,40}$/;
+
+/**
+ * True when the request is exactly this route: the same method, the same path segments with a
+ * plain backend id for each :id, and a query of the allowed keys only, each at most once and
+ * encoded as URLSearchParams encodes it (so no raw "#", "/" or "?" can change the URL's meaning).
+ */
+function matchesRoute(route: ToolRoute, queryKeys: readonly string[], method: string, path: string): boolean {
+  if (method !== route.method) return false;
+  const mark = path.indexOf("?");
+  const segments = (mark === -1 ? path : path.slice(0, mark)).split("/");
+  const declared = route.path.split("/");
+  if (segments.length !== declared.length) return false;
+  if (!declared.every((part, i) => (part === ":id" ? ROUTE_ID.test(segments[i]) : part === segments[i]))) return false;
+  if (mark === -1) return true;
+  const query = new URLSearchParams(path.slice(mark + 1));
+  const keys = [...query.keys()];
+  return keys.length > 0 && new Set(keys).size === keys.length && keys.every((key) => queryKeys.includes(key))
+    && query.toString() === path.slice(mark + 1);
+}
+
+function mayRequest(tool: string, method: string, path: string): boolean {
+  if (matchesRoute(MCP_TOOLS[tool].route, ROUTE_QUERY_KEYS[tool] ?? [], method, path)) return true;
+  const list = "crystal_list_knowledge_bases";
+  return NAME_LOOKUP_TOOLS.includes(tool) && matchesRoute(MCP_TOOLS[list].route, ROUTE_QUERY_KEYS[list], method, path);
+}
 
 /** True inside an execute host call, where handlers must not log payload-bearing diagnostics. */
 export function inHostCall(): boolean {
@@ -66,13 +140,17 @@ export function inHostCall(): boolean {
 
 /**
  * For each server's HTTP request helper. Outside a host call it returns undefined, so classic calls
- * are unchanged. Inside one it refuses any request but the tool's declared contract route, and
- * returns the call's abort signal.
+ * are unchanged. Inside one it refuses any request but the tool's declared contract route (and, for
+ * the two tools that take knowledgeBaseName, the knowledge-base list), and returns the call's abort signal.
  */
 export function hostCallRequest(method: string, path: string): AbortSignal | undefined {
   const call = hostCall.getStore();
   if (!call) return undefined;
-  if (method !== call.route.method || path !== call.route.path) throw new Error("request outside the method's declared route");
+  if (!mayRequest(call.tool, method, path)) {
+    // The usual reason is an id that is not one: the path then no longer fits the route.
+    const takesId = MCP_TOOLS[call.tool].route.path.includes(":id");
+    throw new Error(takesId ? "invalid knowledgeBaseId: use the _id from listKnowledgeBases" : "request outside the method's declared route");
+  }
   return call.signal;
 }
 
@@ -129,15 +207,15 @@ export interface HybridToolsOptions {
 }
 
 export function createHybridTools({ catalogue, bindable = () => true, invoke, admit, redact = (text) => text }: HybridToolsOptions) {
-  const offered: ToolCatalogue = {
-    ...catalogue,
-    methods: catalogue.methods.filter((entry) =>
-      Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool)),
-  };
+  const methods = catalogue.methods.filter((entry) =>
+    Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool));
+  const methodOf = new Map(methods.map((entry) => [entry.tool, entry.method]));
+  const offered: ToolCatalogue = { ...catalogue, methods: methods.map((entry) => offeredEntry(entry, methodOf)) };
   const toolByMethod = new Map(offered.methods.map((entry) => [entry.method, entry.tool]));
   const results = new Map(offered.methods.map((entry) => [entry.tool, resultSchema(entry.signature)!]));
   // The complete published schema of each offered tool, strict: unknown keys are refused.
   const validators = new Map(offered.methods.map((entry) => [entry.tool, z.strictObject(MCP_TOOLS[entry.tool].input)]));
+  const limits = executeTimeLimits();
   const searchInput = z.object(HYBRID_TOOLS.search.input);
   const executeInput = z.object(HYBRID_TOOLS.execute.input);
 
@@ -158,18 +236,29 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
   }
 
   return {
+    /** Agents often know the classic names, so an unknown-tool error says where a hidden tool went. */
+    hiddenToolHint(name: string): string {
+      if (!Object.prototype.hasOwnProperty.call(MCP_TOOLS, name)) return "";
+      const method = offered.methods.find((entry) => entry.tool === name)?.method;
+      return method
+        ? `. This server runs in hybrid mode: call crystal.${method}(...) inside execute; search shows its arguments.`
+        : ". This server runs in hybrid mode, which leaves this tool out. It needs the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+    },
+
     search(args: unknown): CallToolResult {
       const parsed = searchInput.safeParse(args ?? {});
       if (!parsed.success) return toolError(`Invalid search arguments: ${describeIssues(parsed.error)}`);
       const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
-      return { content: [{ type: "text", text: formatCatalogueSearch(result) }] };
+      // The note comes first: the methods below it only resemble what was asked for.
+      const note = result.mode === "keyword" && CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " ")) ? `${CLASSIC_ONLY_NOTE}\n` : "";
+      return { content: [{ type: "text", text: note + formatCatalogueSearch(result) }] };
     },
 
     async execute(args: unknown, signal?: AbortSignal): Promise<CallToolResult> {
       const parsed = executeInput.safeParse(args ?? {});
       if (!parsed.success) return toolError(`Invalid execute arguments: ${describeIssues(parsed.error)}`);
       if (admit) {
-        const bounded = AbortSignal.any([AbortSignal.timeout(ADMISSION_TIMEOUT_MS), ...(signal ? [signal] : [])]);
+        const bounded = AbortSignal.any([AbortSignal.timeout(Math.max(ADMISSION_TIMEOUT_MS, limits.timeoutMs ?? 0)), ...(signal ? [signal] : [])]);
         try {
           await admit(bounded);
         } catch {
@@ -184,10 +273,11 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
         if (tool === undefined) throw new Error("not available on this server");
         ctx.signal.throwIfAborted();
         const checked = checkArgs(tool, callArgs);
-        return checkResult(tool, await hostCall.run({ signal: ctx.signal, route: MCP_TOOLS[tool].route }, () => invoke(tool, checked)));
+        return checkResult(tool, await hostCall.run({ signal: ctx.signal, tool }, () => invoke(tool, checked)));
       });
       const result = await getRunner().execute(parsed.data.code, {
         host: { methods: [...toolByMethod.keys()], call },
+        limits,
         signal,
       });
       return executeResult(result, redact);

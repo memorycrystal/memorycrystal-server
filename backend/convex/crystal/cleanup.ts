@@ -67,9 +67,10 @@ async function embedText(
   text: string,
   ctx: Pick<any, "runMutation" | "runQuery" | "scheduler">,
   accounting: { userId: string; source: string; openRouterCredential?: OpenRouterCredential },
+  title?: string,
 ): Promise<number[]> {
   try {
-    return await embedTextWithUserOpenRouter(ctx, text, accounting) ?? [];
+    return await embedTextWithUserOpenRouter(ctx, text, accounting, { title }) ?? [];
   } catch (error: any) {
     // ILL-184: the embedding layer raises an explicit missing-openrouter-key
     // failure (already recorded at the choke point); retention cleanup keeps
@@ -847,7 +848,7 @@ const runRetentionCleanupForUser = async (
           userId: memory.userId,
           source: "cleanup.runMyRetentionCleanup",
           openRouterCredential: openrouterCredential,
-        });
+        }, memory.title);
         const result = await ctx.runMutation(internal.crystal.cleanup.tombstoneSensoryRawContent, {
           memoryId: memory._id,
           now,
@@ -1288,7 +1289,7 @@ export const runCleanup = internalAction({
                 userId,
                 source: "cleanup.runCleanup",
                 openRouterCredential: await getCleanupOpenRouterCredential(),
-              }) : [];
+              }, memory.title) : [];
               const result = await ctx.runMutation(internal.crystal.cleanup.tombstoneSensoryRawContent, {
                 memoryId: memory._id,
                 now,

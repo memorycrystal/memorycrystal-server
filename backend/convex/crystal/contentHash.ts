@@ -37,8 +37,37 @@ export const buildMessageDedupeScopeInput = (args: {
   ].join("\u001f");
 };
 
-export const normalizeMemoryContentForHash = (value: string): string =>
-  normalizeContentForHash(value).toLowerCase();
+const LEADING_INDENT = /^[ \t]*/;
+
+/**
+ * The lines of a text without trailing spaces, with the indentation that every line shares taken off. Null when no line is
+ * indented further than another: then indentation says nothing about structure, and the text keeps the hash it always had.
+ */
+export function relativeIndentLines(value: string): string[] | null {
+  const lines = value.replace(/\r\n/g, "\n").split("\n").map((line) => line.replace(/[ \t]+$/, ""));
+  const indents = lines.filter(Boolean).map((line) => LEADING_INDENT.exec(line)![0]);
+  if (indents.length === 0) return null;
+  let shared = indents[0];
+  for (const indent of indents) while (!indent.startsWith(shared)) shared = shared.slice(0, -1);
+  if (indents.every((indent) => indent === shared)) return null;
+  return lines.map((line) => {
+    const rest = line.slice(shared.length);
+    const indent = LEADING_INDENT.exec(rest)![0];
+    return indent + rest.slice(indent.length).replace(/[ \t]+/g, " ");
+  });
+}
+
+/**
+ * Memories keep the indentation of each line relative to the others: in YAML, Python or a nested list it is structure, and
+ * two texts that differ in it are two memories. Messages still ignore it (normalizeContentForHash).
+ */
+export const normalizeMemoryContentForHash = (value: string): string => {
+  const lines = relativeIndentLines(value);
+  const text = lines
+    ? lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+/, "").trimEnd()
+    : normalizeContentForHash(value);
+  return text.toLowerCase();
+};
 
 export const buildMemoryHashInput = (args: {
   store: string;

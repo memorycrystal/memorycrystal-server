@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { parentPort } from "node:worker_threads";
 import variantImport from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, newVariant, shouldInterruptAfterDeadline } from "quickjs-emscripten-core";
-import type { QuickJSDeferredPromise, QuickJSHandle, QuickJSSyncVariant } from "quickjs-emscripten-core";
+import type { QuickJSHandle, QuickJSSyncVariant } from "quickjs-emscripten-core";
 import { finalizeGuestOutput, guestFailure } from "./guest.js";
 import type { CodeModeLimits, CodeModeOutcome, FromWorker, ToWorker } from "./guest.js";
 
@@ -59,7 +59,6 @@ async function execute(job: Run, script: string, limits: CodeModeLimits): Promis
   const deadline = Date.now() + limits.timeoutMs;
   rt.setInterruptHandler(shouldInterruptAfterDeadline(deadline));
   const ctx = rt.newContext();
-  const deferreds = new Set<QuickJSDeferredPromise>();
   let closed = false;
   // A trap (host RangeError from stack exhaustion, WebAssembly.RuntimeError) leaves
   // the instance unusable: stop touching it and let the pool recycle this worker.
@@ -84,7 +83,6 @@ async function execute(job: Run, script: string, limits: CodeModeLimits): Promis
       const name = ctx.typeof(nameH) === "string" ? ctx.getString(nameH).slice(0, 64) : "";
       const argsJson = ctx.typeof(argsH) === "string" ? ctx.getString(argsH) : "";
       const deferred = ctx.newPromise();
-      deferreds.add(deferred);
       const settle: Pending = (ok, text) => {
         if (Date.now() >= deadline) return wake({ timeout: true }); // never resume a guest past its deadline
         guard(() => {
@@ -92,7 +90,6 @@ async function execute(job: Run, script: string, limits: CodeModeLimits): Promis
           if (ok) deferred.resolve(h);
           else deferred.reject(h);
           h.dispose();
-          deferreds.delete(deferred);
           deferred.dispose();
         });
         pump();
@@ -135,13 +132,10 @@ async function execute(job: Run, script: string, limits: CodeModeLimits): Promis
     trapped ??= e;
     return { outcome: trapOutcome(trapped), trapped: true };
   } finally {
+    // The instance and its memory are dropped whole after each run. Freeing the runtime first would only add an abort
+    // message to the log whenever a guest was interrupted while it still held objects.
     clearTimeout(timer);
     closed = true;
-    try {
-      if (!trapped) [...deferreds, ctx, rt].forEach((h) => h.dispose());
-    } catch {
-      // Teardown can fail on a leaked handle; the instance is discarded after this run either way.
-    }
   }
 }
 

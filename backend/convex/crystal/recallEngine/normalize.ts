@@ -1,38 +1,35 @@
 import { prepareProjectIdentity } from "../projectIdentity";
-import { normalizeProjectId } from "./sourceRole";
 import { classifyRecallIntent } from "../recallRanking";
 import { resolveKnowledgeBaseAgentId } from "../knowledgeBases";
 import { clampActionRecallLimit, clampHttpRecallLimit, normalizeTagList, resolveDefaultLimit } from "./limits";
 import { presetForMode } from "./presets";
+import { tagList } from "../writeInput";
 import {
   normalizeChannel,
   normalizeMaxContentChars,
   normalizeRecallMessageFields,
   normalizeProjectContext,
   optionalStringList,
-  parseFlexibleTimeMs,
+  requestProjectId,
+  requestQuery,
+  requestTimeWindow,
 } from "./httpFields";
 import type { McpNormalizeResult, NormalizedRecallRequest } from "./types";
 
 export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeResult> {
   if (body?.agentPool !== undefined && !["account", "layer", "agent"].includes(body.agentPool)) return { ok: false, status: 400, error: "invalid agentPool" };
-  const query = String(body?.query ?? "").trim();
+  const query = requestQuery(body);
   const limit = clampHttpRecallLimit(body?.limit);
   const channel = normalizeChannel(body?.channel);
   const sessionKey = normalizeChannel(body?.sessionKey);
   const scopeToSession = body?.scopeToSession === true && Boolean(sessionKey);
-  const recallSinceMs = parseFlexibleTimeMs(
-    body?.fromMs ?? body?.sinceMs ?? body?.from ?? body?.after ?? body?.since ?? body?.startDate,
-  );
-  const recallBeforeMs = parseFlexibleTimeMs(
-    body?.toMs ?? body?.beforeMs ?? body?.to ?? body?.before ?? body?.until ?? body?.endDate,
-  );
+  const { sinceMs: recallSinceMs, beforeMs: recallBeforeMs } = requestTimeWindow(body);
   const mode = typeof body?.mode === "string" ? body.mode.trim().toLowerCase() : "";
-  const requestedStores = Array.isArray(body?.stores) ? body.stores.map(String) : undefined;
-  const requestedCategories = Array.isArray(body?.categories) ? body.categories.map(String) : undefined;
+  const requestedStores = tagList(body?.stores);
+  const requestedCategories = tagList(body?.categories);
   const agentId = typeof body?.agentId === "string" ? body.agentId.trim() : "";
-  const { projectId, repoSlug } = await normalizeProjectContext(body?.projectId, body?.repoSlug);
-  if (!query) return { ok: false, status: 400, error: "query is required" };
+  const explicitProjectId = await requestProjectId(body?.projectId);
+  const { projectId, repoSlug } = await normalizeProjectContext(explicitProjectId, body?.repoSlug);
   const request = httpRecallRequest({
     body,
     query,
@@ -45,7 +42,9 @@ export async function normalizeMcpRecallBody(body: any): Promise<McpNormalizeRes
     mode,
     requestedStores,
     requestedCategories,
+    requestedTags: tagList(body?.tags),
     agentId,
+    explicitProjectId,
     projectId,
     repoSlug,
   });
@@ -65,7 +64,9 @@ function httpRecallRequest(input: {
   mode: string;
   requestedStores?: string[];
   requestedCategories?: string[];
+  requestedTags?: string[];
   agentId: string;
+  explicitProjectId?: string;
   projectId?: string;
   repoSlug?: string;
 }): NormalizedRecallRequest {
@@ -73,7 +74,7 @@ function httpRecallRequest(input: {
   const maxContentChars = normalizeMaxContentChars(input.body?.maxContentChars);
   return {
     ...normalizeRecallMessageFields(input.body),
-    messageProject: { projectId: normalizeProjectId(input.body?.projectId), repoSlug: input.repoSlug },
+    messageProject: { projectId: input.explicitProjectId, repoSlug: input.repoSlug },
     query: input.query,
     limit: input.limit,
     ...(maxContentChars !== undefined ? { maxContentChars } : {}),
@@ -85,10 +86,7 @@ function httpRecallRequest(input: {
     mode: input.mode,
     resolvedStores: input.requestedStores?.length ? input.requestedStores : undefined,
     resolvedCategories: input.requestedCategories?.length ? input.requestedCategories : undefined,
-    requestedTags:
-      Array.isArray(input.body?.tags) && input.body.tags.length > 0
-        ? normalizeTagList(input.body.tags.map(String))
-        : undefined,
+    requestedTags: input.requestedTags?.length ? normalizeTagList(input.requestedTags) : undefined,
     agentId: input.agentId,
     agentPool: input.body?.agentPool ?? "account",
     effectiveAgentId: resolveKnowledgeBaseAgentId(input.agentId, input.channel) || "main",

@@ -45,7 +45,7 @@ const PRESENT_STATE =
 // A concrete magnitude: a number, money amount, percentage, or a number-word.
 // This alone is a strong volatility signal ("13 open deals", "$12,400", "5%").
 const NUMERIC_MAGNITUDE =
-  /(\$\s?\d|\b\d[\d,.]*\b|\b\d+%|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand|million|billion)\b)/i;
+  /((?:\bminus\s+)?\$\s?\d+(?:[,.]\d+)*|\b\d+(?:[,.]\d+)*%|(?:\bminus\s+)?\b\d[\d,.]*\b|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|dozen|hundred|thousand|million|billion)\b)/i;
 
 // A changeable status word. On its own this is a weak signal (a terminal state
 // like "the deal is closed" is durable), so we only treat it as volatile when it
@@ -61,12 +61,16 @@ const VOLATILITY_CUE =
 // An explicit date/time anchor already present in the content. If the author
 // dated it, it is no longer a floating "true forever" claim — do not flag.
 const DATE_ANCHOR =
-  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:19|20)\d{2}|q[1-4]\s*(?:19|20)?\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|yesterday|today|tomorrow|last\s+(?:week|month|quarter|year)|this\s+(?:week|month|quarter|year)|as\s+of\s+\w+\s+\d)\b/i;
+  /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:19|20)\d{2}|q[1-4]\s*(?:19|20)?\d{2}|fy\s?(?:19|20)?\d{2}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|yesterday|today|tomorrow|last\s+(?:week|month|quarter|year)|this\s+(?:week|month|quarter|year)|as\s+of\s+\w+\s+\d)\b/i;
 
 // Durable / identity / decision markers. Their presence means the statement is
 // about how the world is *wired*, not a momentary reading — never flag.
 const DURABLE_MARKER =
   /\b(incorporated|founded|established|born|headquartered|located\s+in|based\s+in|chose|chosen|decided|prefers?|preferred|licen[sc]ed|means|defined\s+as|stands\s+for|refers\s+to|named|called|is\s+a\s+type|is\s+an?\s+(?:llc|inc|corp|ccpc|company|framework|library|language|protocol|standard|tool|platform|database|person|team|project))\b/i;
+
+// A number that names a place in a text or a series, not a quantity: "Chapter 2", "step 4".
+const LABEL_NUMBER =
+  /\b(?:chapters?|sections?|steps?|parts?|pages?|figures?|tables?|items?|phases?|levels?|lines?|rules?|articles?|appendix|volumes?|rooms?|gates?|doors?|floors?|platforms?|lessons?|modules?|episodes?|slides?|no\.?|number|#)\s*#?\d[\d.]*/gi;
 
 function snippet(match: RegExpMatchArray | null): string | undefined {
   if (!match) return undefined;
@@ -93,15 +97,24 @@ export function classifyFreshness(input: {
   if (DATE_ANCHOR.test(content)) return NOT_VOLATILE;
   if (DURABLE_MARKER.test(content)) return NOT_VOLATILE;
 
-  const subjectMatch = content.match(VOLATILE_SUBJECT);
+  // The subject and its value stand in one sentence: "pricing" in one and "2" in another are not a reading.
+  for (const sentence of content.split(/(?<=[.!?;])\s+|\n+/)) {
+    const assessment = classifySentence(sentence);
+    if (assessment.volatile) return assessment;
+  }
+  return NOT_VOLATILE;
+}
+
+function classifySentence(sentence: string): FreshnessAssessment {
+  const subjectMatch = sentence.match(VOLATILE_SUBJECT);
   if (!subjectMatch) return NOT_VOLATILE;
-  if (!PRESENT_STATE.test(content)) return NOT_VOLATILE;
+  if (!PRESENT_STATE.test(sentence)) return NOT_VOLATILE;
 
   // A numeric magnitude is volatile on its own; a bare changeable-state word is
   // only volatile when explicitly framed as "current".
-  const numericMatch = content.match(NUMERIC_MAGNITUDE);
-  const stateMatch = content.match(CHANGEABLE_STATE);
-  const stateIsVolatile = Boolean(stateMatch) && VOLATILITY_CUE.test(content);
+  const numericMatch = sentence.replace(LABEL_NUMBER, " ").match(NUMERIC_MAGNITUDE);
+  const stateMatch = sentence.match(CHANGEABLE_STATE);
+  const stateIsVolatile = Boolean(stateMatch) && VOLATILITY_CUE.test(sentence);
   const valueMatch = numericMatch ?? (stateIsVolatile ? stateMatch : null);
   if (!valueMatch) return NOT_VOLATILE;
 

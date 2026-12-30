@@ -321,6 +321,8 @@ export type RecallPorts = {
   shapeMessages: (messages: any[], includeEmbeddings: boolean) => any[];
   includeEmbeddings: () => boolean;
   bookkeep: (memoryIds: string[]) => void | Promise<void>;
+  /** Whether the account holds an active memory saved without a channel. Asked only for a weak or empty colon-channel recall. */
+  sampleChannelLessMemories?: () => Promise<Array<{ store: string; category: string; tags?: string[] }>>;
   /** Schedule credit for a lane that did not execute (R4). The adapter
    *  tracks receipts from its own debit calls and dispatches creditUnexecuted. */
   creditLane: (args: { surface: "recall" | "kb" | "messages"; vectorBytes: number; textBytes: number }) => Promise<void>;

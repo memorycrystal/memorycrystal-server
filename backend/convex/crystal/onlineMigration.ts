@@ -198,7 +198,7 @@ async function executeReembedOne(ctx: ActionCtx, args: {
     embedding = await embedText(providerInput, ctx, {
       userId: memory.userId,
       source: "onlineMigration.reembedOne",
-    });
+    }, { title: memory.title });
   } catch (error) {
     const code = error instanceof ConvexError
       ? (error.data as { code?: unknown } | undefined)?.code

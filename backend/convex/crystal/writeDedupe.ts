@@ -14,7 +14,8 @@
 //
 // Merge semantics mirror ltmHygiene cleanup: the OLDER row is canonical, the
 // new row is archived with supersededByMemoryId provenance (reversible), tags
-// and strength fold into the canonical. Every eligible semantic check records
+// and strength fold into the canonical. A new row that says anything the
+// canonical does not (see distinctFacts.ts) is a different fact and is never merged. Every eligible semantic check records
 // a hit or miss; extraction-originated rows carry the extraction run identity.
 
 import { v } from "convex/values";
@@ -33,7 +34,10 @@ import {
   buildStrengthDelta,
 } from "./dashboardTotals";
 import { sha256Hex } from "./crypto";
-import { getMemoryEffectiveText } from "./memoryText";
+import { getMemoryEffectiveText, isRawContentTombstone } from "./memoryText";
+import { indentShape, statesDistinctFact } from "./distinctFacts";
+import { holdsDetailsOf, inSameProject, unionTags } from "./exactDuplicate";
+import { MAX_TAGS } from "./writeInput";
 
 const DEFAULT_THRESHOLD = 0.95;
 const MIN_THRESHOLD = 0.8;
@@ -42,7 +46,6 @@ const MIN_THRESHOLD = 0.8;
 // before exact channel/archive/KB checks so ineligible hits cannot easily starve
 // a valid same-channel candidate without blowing the async latency budget.
 const NEIGHBOR_LIMIT = 64;
-const MERGED_TAGS_CAP = 32;
 const TELEMETRY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Env-gated so production can raise/disable the threshold without redeploy.
@@ -72,11 +75,37 @@ export type NearDupCandidate = {
   createdAt: number;
   effectiveTextHash: string;
   stampKey?: string | null;
+  /** The new memory holds a number, date, name or negation this one lacks: merging would lose it. */
+  distinctFact?: boolean;
+  /** One belongs to a project the other is not in. */
+  otherProject?: boolean;
+  /** The caller saved the new memory under another store or category: filters for it would no longer find the text. */
+  otherKind?: boolean;
+  /** The new memory has an action trigger or a metadata value this one lacks: the merge would drop it. */
+  otherDetails?: boolean;
 };
+
+/** True when merging `incoming` into `canonical` would drop an action trigger or metadata value. */
+function losesDetails(canonical: { actionTriggers?: string[]; metadata?: string }, incoming: {
+  actionTriggers?: string[];
+  metadata?: string;
+}): boolean {
+  return !holdsDetailsOf(canonical, incoming);
+}
+
+/**
+ * The indentation of the stored content, which the exact hash also keeps. The effective text drops the first line's indent
+ * (it is trimmed) or is a summary, so it cannot tell an indented block from prose.
+ */
+function contentIndentShape(memory: { content?: string; rawContentWipedAt?: number }): string {
+  const content = memory.content ?? "";
+  if (!content.trim() || isRawContentTombstone(content) || memory.rawContentWipedAt) return "";
+  return indentShape(content);
+}
 
 // Pure decision function (unit-tested): pick the canonical an incoming memory
 // should merge into, or null. Same exact channel scope only, active non-KB
-// rows only, score at/above threshold; oldest qualifying row wins so repeated
+// rows only, score at/above threshold, no detail lost; oldest qualifying row wins so repeated
 // restatements keep converging on one canonical.
 export function pickNearDuplicate(
   hits: NearDupHit[],
@@ -91,7 +120,8 @@ export function pickNearDuplicate(
     const candidate = byId.get(hit.id);
     if (!candidate) continue;
     if (candidate.userId !== args.userId) continue;
-    if (candidate.archived || candidate.isKbChunk) continue;
+    if (candidate.archived || candidate.isKbChunk || candidate.distinctFact) continue;
+    if (candidate.otherProject || candidate.otherKind || candidate.otherDetails) continue;
     if ((candidate.channel ?? null) !== (args.channel ?? null)) continue;
     if ((candidate.stampKey ?? null) !== (args.stampKey ?? null)) continue;
     if (!best || candidate.createdAt < best.createdAt) {
@@ -107,12 +137,16 @@ export const getNearDupCandidates = internalQuery({
       memoryId: v.id("crystalMemories"),
       sideId: v.id("crystalMemoryEmbeddings"),
     })),
+    /** The new memory, compared with each hit by statesDistinctFact. */
+    memoryId: v.id("crystalMemories"),
   },
   handler: async (ctx, args): Promise<NearDupCandidate[]> => {
     if (args.scoredHits.length > NEIGHBOR_LIMIT) {
       throw new Error(`getNearDupCandidates accepts at most ${NEIGHBOR_LIMIT} ids per call`);
     }
     const candidates: NearDupCandidate[] = [];
+    const incoming = await ctx.db.get(args.memoryId);
+    const incomingFact = incoming && { title: incoming.title, text: getMemoryEffectiveText(incoming) };
     for (const hit of args.scoredHits) {
       // The side ID is the exact row returned by vectorSearch. Reading it and
       // its parent in one query transaction proves this candidate still
@@ -126,6 +160,7 @@ export const getNearDupCandidates = internalQuery({
         memory.userId !== side.userId ||
         String(memory.knowledgeBaseId ?? "") !== String(side.knowledgeBaseId ?? "")
       ) continue;
+      const effectiveText = getMemoryEffectiveText(memory);
       candidates.push({
         id: String(memory._id),
         sideId: String(side._id),
@@ -134,8 +169,15 @@ export const getNearDupCandidates = internalQuery({
         archived: memory.archived,
         isKbChunk: Boolean(memory.knowledgeBaseId),
         createdAt: memory.createdAt,
-        effectiveTextHash: await sha256Hex(getMemoryEffectiveText(memory)),
+        effectiveTextHash: await sha256Hex(effectiveText),
         stampKey: agentStampKey(memory.metadata),
+        otherProject: !inSameProject(memory, incoming),
+        // Extraction names kinds by guesswork; a person or an agent chose them.
+        otherKind: Boolean(incoming) && !incoming!.extractionRunId &&
+          (memory.store !== incoming!.store || memory.category !== incoming!.category),
+        distinctFact: !incomingFact || statesDistinctFact(incomingFact, { title: memory.title, text: effectiveText }) ||
+          contentIndentShape(incoming!) !== contentIndentShape(memory),
+        otherDetails: Boolean(incoming) && losesDetails(memory, incoming!),
       });
     }
     return candidates;
@@ -187,6 +229,9 @@ export const mergeNearDuplicateMemory = internalMutation({
     if (canonical.archived || duplicate.archived) {
       return { merged: false, reason: "stale_row" };
     }
+    // The duplicate's trigger rows are deleted below, and its metadata is archived with it.
+    if (losesDetails(canonical, duplicate)) return { merged: false, reason: "other_details" };
+    if (contentIndentShape(canonical) !== contentIndentShape(duplicate)) return { merged: false, reason: "distinct_fact" };
     if (
       await sha256Hex(getMemoryEffectiveText(duplicate)) !==
       args.expectedDuplicateEffectiveTextHash
@@ -210,8 +255,10 @@ export const mergeNearDuplicateMemory = internalMutation({
     }
 
     const now = Date.now();
-    const mergedTags = new Set<string>(canonical.tags);
-    for (const tag of duplicate.tags) mergedTags.add(tag);
+    // Each tag once whatever its case, spelled as the canonical has it (exactDuplicate.ts unionTags).
+    const mergedTags = unionTags(canonical.tags, duplicate.tags);
+    // A memory without one of its tags is lost to that tag's filter, so keep both instead of cutting the list.
+    if (mergedTags.length > MAX_TAGS) return { merged: false, reason: "too_many_tags" };
     const mergedSourceIds = Array.from(
       new Set(
         [...(canonical.sourceMessageIds ?? []), ...(duplicate.sourceMessageIds ?? [])].map(String),
@@ -220,7 +267,7 @@ export const mergeNearDuplicateMemory = internalMutation({
 
     const nextStrength = Math.max(canonical.strength, duplicate.strength);
     await patchMemoryAndSyncCleanupProjection(ctx, canonical, {
-      tags: [...mergedTags].slice(0, MERGED_TAGS_CAP),
+      tags: mergedTags,
       strength: nextStrength,
       confidence: Math.max(canonical.confidence ?? 0, duplicate.confidence ?? 0),
       lastAccessedAt: now,
@@ -321,6 +368,8 @@ export async function checkAndMergeNearDuplicate(
   },
   vector: number[],
   expectedEffectiveTextHash: string,
+  /** A repeated check records only a merge: its first run has recorded the miss. */
+  options: { repeated?: boolean } = {},
 ): Promise<{ merged: boolean; canonicalId?: string; score?: number }> {
   const config = parseNearDedupeConfig(
     typeof process !== "undefined" ? (process.env as any) : {},
@@ -332,6 +381,7 @@ export async function checkAndMergeNearDuplicate(
     outcome: "hit" | "miss",
     details: { reason?: string; canonicalId?: Id<"crystalMemories">; score?: number } = {},
   ) => {
+    if (options.repeated && outcome === "miss") return;
     await ctx.runMutation(internal.crystal.writeDedupe.recordNearDedupeOutcome, {
       userId: memory.userId,
       channel: memory.channel,
@@ -355,9 +405,10 @@ export async function checkAndMergeNearDuplicate(
     vector,
     limit: NEIGHBOR_LIMIT,
     userId: memory.userId,
+    minScore: config.threshold,
   });
   const qualifying = hits.filter(
-    (hit) => String(hit.memoryId) !== String(memory._id) && hit.score >= config.threshold,
+    (hit) => String(hit.memoryId) !== String(memory._id),
   );
   if (qualifying.length === 0) {
     await recordOutcome("miss", { reason: "below_threshold" });
@@ -366,7 +417,7 @@ export async function checkAndMergeNearDuplicate(
 
   const candidates: NearDupCandidate[] = await ctx.runQuery(
     internal.crystal.writeDedupe.getNearDupCandidates,
-    { scoredHits: qualifying.map((hit) => ({ memoryId: hit.memoryId, sideId: hit.sideId })) },
+    { memoryId: memory._id, scoredHits: qualifying.map((hit) => ({ memoryId: hit.memoryId, sideId: hit.sideId })) },
   );
   const pick = pickNearDuplicate(
     qualifying.map((hit) => ({ id: String(hit.memoryId), score: hit.score })),

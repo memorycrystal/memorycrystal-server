@@ -87,6 +87,7 @@ export function redactedWriteRefusal(fields: RedactionGuardedField[]) {
     message:
       `${list} ${fields.length === 1 ? "contains" : "contain"} a redaction placeholder such as [REDACTED], and the stored ` +
       `${list} ${fields.length === 1 ? "holds" : "hold"} secret-shaped text that agent reads redact; writing the placeholder ` +
-      "back would replace the stored text. Send allowRedactedContent: true to write it anyway.",
+      `back would replace the stored text. To change something else, leave ${list} out of the request. To change ` +
+      `${list}, send the complete new text without a placeholder. Send allowRedactedContent: true to write it anyway.`,
   };
 }

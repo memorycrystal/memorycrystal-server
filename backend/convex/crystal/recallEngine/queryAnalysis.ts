@@ -3,6 +3,7 @@
  * This module deliberately has no I/O; callers may pass ticket prefixes to
  * analyzeQuery or configure the account-independent default at startup.
  */
+import { joinThousands, localRecallTuning } from "../localEmbeddings";
 import { PR_PATTERNS, ticketPattern } from "./identifierPatterns";
 
 export const STOPWORDS = new Set([
@@ -51,10 +52,14 @@ export interface AnalyzedQuery {
   shas: string[];
   urls: string[];
   semvers: string[];
+  /** Local models only: "18,400" and "18400" are one word (LocalRecallTuning.joinThousands). */
+  joinThousands?: true;
 }
 
 export interface QueryMatchSignals {
   lexicalScore: number;
+  /** Every informative word of the query is a whole word of the title, tags or text. */
+  allTermsMatch: boolean;
   identifierScore: number;
   identifierMatch: boolean;
   requestedPrTicketMatch: boolean;
@@ -161,7 +166,8 @@ export function analyzeQuery(
   options?: { ticketPrefixes?: readonly string[] },
 ): AnalyzedQuery {
   const normalized = normalizeQueryText(query);
-  const tokens = tokenize(normalized);
+  const joined = localRecallTuning()?.joinThousands;
+  const tokens = tokenize(joined ? joinThousands(normalized) : normalized);
   // Later distinct terms do not contribute to lexical coverage or the phrase.
   const informativeTerms = informativeQueryTerms(tokens);
   const phrase = informativeTerms.join(" ");
@@ -175,6 +181,7 @@ export function analyzeQuery(
     shas: extractShas(normalized),
     urls: extractUrls(normalized),
     semvers: extractSemvers(normalized),
+    ...(joined ? { joinThousands: true as const } : {}),
   };
 }
 
@@ -308,21 +315,25 @@ export function scoreQueryMatch(
   fullText: string,
   tags: string[] = [],
 ): QueryMatchSignals {
-  const titleText = normalizeQueryText(title);
-  const bodyText = normalizeQueryText(fullText);
-  const tagText = normalizeQueryText(tags.join(" "));
+  const normalize = (text: string) =>
+    analyzed.joinThousands ? joinThousands(normalizeQueryText(text)) : normalizeQueryText(text);
+  const titleText = normalize(title);
+  const bodyText = normalize(fullText);
+  const tagText = normalize(tags.join(" "));
   const allText = `${titleText} ${bodyText} ${tagText}`.trim();
   const titleIndex: IndexedText = { text: titleText };
   const bodyIndex: IndexedText = { text: bodyText };
   const tagIndex: IndexedText = { text: tagText };
 
   let termCoverage = 0;
+  let matchedTerms = 0;
   for (const term of analyzed.informativeTerms) {
     const weight = includesWholeTerm(titleIndex, term) ? 1
       : includesWholeTerm(tagIndex, term) ? 0.8
         : includesWholeTerm(bodyIndex, term) ? 0.6
           : 0;
     termCoverage += weight;
+    if (weight > 0) matchedTerms += 1;
   }
   if (analyzed.informativeTerms.length) termCoverage /= analyzed.informativeTerms.length;
 
@@ -340,6 +351,7 @@ export function scoreQueryMatch(
   const identifier = exactIdentifierMatch(analyzed, allText, [titleIndex, bodyIndex, tagIndex]);
   return {
     lexicalScore: clamp01(termCoverage * 0.75 + phraseScore * 0.25),
+    allTermsMatch: matchedTerms > 0 && matchedTerms === analyzed.informativeTerms.length,
     identifierScore: identifier.score,
     identifierMatch: identifier.matched,
     requestedPrTicketMatch: identifier.requestedPrTicketMatch,

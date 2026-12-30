@@ -1,4 +1,4 @@
-import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../knowledgeBases";
+import { isNonKnowledgeBaseMemoryVisibleInChannel } from "../channelVisibility";
 import { normalizeTagList } from "./limits";
 import type { NormalizedRecallRequest, RecallRuntime } from "./types";
 import {

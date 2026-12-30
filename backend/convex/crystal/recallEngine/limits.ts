@@ -1,6 +1,8 @@
 const minLimit = 1;
 const maxLimit = 20;
 const DEFAULT_LIMIT_FALLBACK = 12;
+/** Ids read from one memory text index per page. */
+export const MEMORY_TEXT_PAGE_SIZE = 200;
 
 /** Fleet-wide default recall limit. Invalid env values fall back to 12. */
 export const resolveDefaultLimit = (): number => {

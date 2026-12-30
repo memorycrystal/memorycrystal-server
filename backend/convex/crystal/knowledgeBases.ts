@@ -1,4 +1,5 @@
 import { enforceAccountRateLimit } from "./accountRateLimit";
+import { retryWriteConflicts } from "./writeConflicts";
 import { v, ConvexError } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
 import { stableUserId } from "./auth";
@@ -28,11 +29,12 @@ import {
 import { metric } from "./metrics";
 import { scheduleMemoryEmbedding } from "./embedRetry";
 import { embedTextsWithUserOpenRouter, embedTextWithUserOpenRouter } from "./embeddings";
-import type { EmbeddingPurpose } from "./localEmbeddings";
+import { localRecallTuning, scaleVectorScore, type EmbeddingPurpose } from "./localEmbeddings";
 import { logError } from "./crypto";
 import { getMemoryEffectiveText, isCompactRecallEnabled } from "./memoryText";
 import { sha256Hex } from "./crypto";
 import { deleteMemoryVector, recallMemoryIds } from "./memoryVectors";
+import { mainVectorText } from "./memoryParts";
 import { dispatchCreditMutation } from "./recallEngine/budgets";
 import {
   COST_UNIT_BYTES,
@@ -42,6 +44,16 @@ import {
   resolveTieredVectorReachPolicy,
   type CostBudgetResult,
 } from "./recallBudgetPolicy";
+import {
+  isNonKnowledgeBaseMemoryVisibleInChannel,
+  normalizeScope,
+  PEER_CAPABLE_SCOPES,
+} from "./channelVisibility";
+export {
+  AMBIGUOUS_BARE_CHANNEL_SCOPES,
+  isNonKnowledgeBaseMemoryVisibleInChannel,
+  PEER_CAPABLE_SCOPES,
+} from "./channelVisibility";
 
 type KnowledgeBaseDoc = Doc<"knowledgeBases">;
 // One chunk cascade fans out across vector and cleanup projections. A
@@ -133,54 +145,6 @@ function hasDashboardTotalsDelta(delta: DashboardTotalsDelta): boolean {
     Object.values(delta.activeMemoriesByStoreDelta ?? {}).some((value) => (value ?? 0) !== 0) ||
     delta.lastCaptureCreatedAt !== undefined;
 }
-
-function isConvexOptimisticConcurrencyError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes("changed while this mutation was being run") ||
-    message.includes("Documents read from or written to");
-}
-
-async function sleep(ms: number) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function runMutationWithOccRetry<T>(
-  ctx: Pick<any, "runMutation">,
-  mutationRef: any,
-  args: Record<string, unknown>,
-): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    try {
-      return await ctx.runMutation(mutationRef, args) as T;
-    } catch (error) {
-      lastError = error;
-      if (!isConvexOptimisticConcurrencyError(error) || attempt === 7) {
-        throw error;
-      }
-      await sleep(40 * Math.pow(2, attempt));
-    }
-  }
-  throw lastError;
-}
-
-// Registry of agent-prefix scopes that run in a multi-peer context (e.g.
-// Telegram bots where {prefix}:{peerId} identifies the end-user). This is used
-// for non-KB peer memory isolation and KB write admission; KB query visibility
-// itself is global per agentId.
-export const PEER_CAPABLE_SCOPES: ReadonlySet<string> = new Set([
-  "peer-coach",
-  "support-coach",
-]);
-
-// Bare forms of these multi-tenant/group-capable channel families do not name
-// one safe conversation scope. Proactive extraction uses this registry to fail
-// closed before creating a memory; exact scoped forms remain eligible.
-export const AMBIGUOUS_BARE_CHANNEL_SCOPES: ReadonlySet<string> = new Set([
-  ...PEER_CAPABLE_SCOPES,
-  "discord",
-  "slack",
-]);
 
 // Sentinel used by management/admin surfaces (dashboard list, internal
 // enumeration). Kept as a named channel value so older call sites remain
@@ -524,15 +488,6 @@ const isAgentAllowedByKnowledgeBase = (agentIds: string[] | undefined, agentId: 
   return agentIds.includes("*") || variants.some((variant) => agentIds.includes(variant));
 };
 
-const normalizeScope = (scope?: string) => {
-  if (typeof scope !== "string") {
-    return undefined;
-  }
-
-  const normalized = scope.trim();
-  return normalized.length > 0 ? normalized : undefined;
-};
-
 const isPermissiveSharedMainKnowledgeBase = (
   knowledgeBase: Pick<KnowledgeBaseDoc, "scope" | "peerScopePolicy">,
 ) =>
@@ -686,78 +641,6 @@ export const isKnowledgeBaseVisibleToAgent = (
     return allowedAgentIds === undefined || allowedAgentIds.includes("*");
   }
   return isAgentAllowedByKnowledgeBase(allowedAgentIds, agentId);
-};
-
-export const isNonKnowledgeBaseMemoryVisibleInChannel = (
-  memoryChannel?: string,
-  channel?: string
-) => {
-  const normalizedChannel = normalizeScope(channel);
-  const normalizedMemoryChannel = normalizeScope(memoryChannel);
-  if (!normalizedChannel) {
-    // SECURITY (2026-07-02 cross-tenant recall leak): an UNSCOPED recall returns
-    // ONLY global (channel-less) non-KB memories. Any channel-scoped memory is
-    // private to its conversation/peer and must never leak to a recall that did
-    // not scope to that channel — on a multi-peer account (e.g. the coach) the
-    // old `return true` exposed every peer's + dev-session's private memories.
-    // Callers wanting their scoped memories must pass their channel.
-    return !normalizedMemoryChannel;
-  }
-
-  if (normalizedChannel.includes(":")) {
-    // Scoped request (e.g. "coder:general" or "myapp:511172388"):
-    // show exact matches AND unscoped memories whose channel matches
-    // either the prefix (agent name) or suffix (base channel).
-    if (normalizedMemoryChannel === normalizedChannel) return true;
-    if (!normalizedMemoryChannel) return false; // scoped channels exclude global memories
-    const colonIndex = normalizedChannel.indexOf(":");
-    const prefix = normalizedChannel.slice(0, colonIndex);
-    const suffix = normalizedChannel.slice(colonIndex + 1);
-    // Group channels (e.g. "discord:group:<id>", "slack:group:<id>") are shared
-    // multi-participant contexts. Bare-prefix memories ("discord") mix every
-    // peer/agent's data and other participants may write differently-scoped
-    // memories, so allowing prefix OR suffix matches here would surface another
-    // agent's private memories into the group. Only the exact channel (handled
-    // above) is visible — same fail-closed rule as numeric peer scoping.
-    // Detection is case-insensitive and also catches a bare ":group" tail so
-    // the fail-closed guard doesn't depend on the producer's exact casing or
-    // format; matching itself stays exact on the original strings.
-    const isGroupScoped = /(^|:)group(:|$)/.test(normalizedChannel.toLowerCase());
-    if (isGroupScoped) {
-      return false; // only exact match (handled above) is allowed
-    }
-    // When the suffix is a numeric peer ID (e.g. "511172388"), this is a
-    // peer-scoped channel. Bare-prefix memories ("myapp") contain a
-    // mix of all peers' data, so allowing prefix matches would leak other
-    // clients' memories. Only exact matches are safe for peer channels.
-    const isPeerScoped = /^\d+$/.test(suffix);
-    if (isPeerScoped) {
-      return false; // only exact match (handled above) is allowed
-    }
-    return normalizedMemoryChannel === prefix || normalizedMemoryChannel === suffix;
-  }
-
-  // Bare (colon-less) query channel. If it is a peer-capable agent scope
-  // (e.g. "peer-coach") used WITHOUT a ":<peerId>" suffix, this is a BROAD
-  // peer-mode query that cannot identify which peer it belongs to. Per the
-  // 2026-07-02 cross-tenant contract it must FAIL CLOSED: surface no non-KB
-  // memory at all — not channel-less globals, not memories tagged with the bare
-  // scope itself — because a misrouted/broad peer session must never receive
-  // another peer's OR the operator's private memories. Shared/global content
-  // for these agents flows through KBs, which are agent-gated and unaffected.
-  if (PEER_CAPABLE_SCOPES.has(normalizedChannel)) {
-    return false;
-  }
-
-  if (!normalizedMemoryChannel) {
-    return true;
-  }
-
-  if (normalizedMemoryChannel.includes(":")) {
-    return false;
-  }
-
-  return normalizedMemoryChannel === normalizedChannel;
 };
 
 /**
@@ -2080,6 +1963,7 @@ export const listRequestedKnowledgeBasesForRecallInternal = internalQuery({
     knowledgeBaseIds: v.array(v.id("knowledgeBases")),
     agentId: v.optional(v.string()),
     channel: v.optional(v.string()),
+    includeInactive: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const result: KnowledgeBaseDoc[] = [];
@@ -2091,13 +1975,13 @@ export const listRequestedKnowledgeBasesForRecallInternal = internalQuery({
       seen.add(id);
 
       const knowledgeBase = await ctx.db.get(knowledgeBaseId);
-      if (!knowledgeBase || knowledgeBase.userId !== args.userId || !knowledgeBase.isActive) {
+      if (!knowledgeBase || knowledgeBase.userId !== args.userId || (!knowledgeBase.isActive && !args.includeInactive)) {
         continue;
       }
 
       const { effectiveAgentId, queryChannel } =
         resolveDirectKnowledgeBaseQueryContext(knowledgeBase, args);
-      if (!isKnowledgeBaseVisibleToAgent(knowledgeBase, effectiveAgentId, queryChannel ?? "")) {
+      if (!isKnowledgeBaseVisibleToAgent(args.includeInactive ? { ...knowledgeBase, isActive: true } : knowledgeBase, effectiveAgentId, queryChannel ?? "")) {
         continue;
       }
 
@@ -2314,18 +2198,16 @@ export const archiveKnowledgeBase = action({
 
     while (!done && guard < 2000) {
       const result: { archived: number; done: boolean; dashboardDelta: DashboardTotalsDelta } =
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.archiveKnowledgeBaseBatchInternal,
           { userId, knowledgeBaseId: args.knowledgeBaseId, batch: 100 },
-        );
+        ));
       archivedMemoryCount += result.archived;
       if (hasDashboardTotalsDelta(result.dashboardDelta)) {
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
           { userId, delta: result.dashboardDelta },
-        );
+        ));
       }
       done = result.done;
       guard++;
@@ -2420,23 +2302,21 @@ export const permanentlyDeleteKnowledgeBase = action({
         done: boolean;
         missing?: boolean;
         dashboardDelta: DashboardTotalsDelta;
-      } = await runMutationWithOccRetry(
-        ctx,
+      } = await retryWriteConflicts(() => ctx.runMutation(
         internal.crystal.knowledgeBases.purgeKnowledgeBaseBatchInternal,
         {
           userId,
           knowledgeBaseId: args.knowledgeBaseId,
           batch: KNOWLEDGE_BASE_CASCADE_DELETE_BATCH,
         },
-      );
+      ));
       deletedMemories += result.deleted;
       activeDeletedMemories += result.activeDeleted ?? 0;
       if (hasDashboardTotalsDelta(result.dashboardDelta)) {
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
           { userId, delta: result.dashboardDelta },
-        );
+        ));
       }
       done = result.done;
       guard++;
@@ -2626,19 +2506,17 @@ export const emptyKnowledgeBaseInternal: any = internalAction({
         done: boolean;
         missing?: boolean;
         dashboardDelta: DashboardTotalsDelta;
-      } = await runMutationWithOccRetry(
-        ctx,
+      } = await retryWriteConflicts(() => ctx.runMutation(
         internal.crystal.knowledgeBases.emptyKnowledgeBaseBatchInternal,
         { userId: args.userId, knowledgeBaseId: args.knowledgeBaseId, batch: batchSize, updatedAt: args.updatedAt },
-      );
+      ));
       deletedMemories += result.deleted;
       activeDeletedMemories += result.activeDeleted ?? 0;
       if (hasDashboardTotalsDelta(result.dashboardDelta)) {
-        await runMutationWithOccRetry(
-          ctx,
+        await retryWriteConflicts(() => ctx.runMutation(
           internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
           { userId: args.userId, delta: result.dashboardDelta },
-        );
+        ));
       }
       done = result.done;
       guard++;
@@ -2664,32 +2542,27 @@ export const deleteKnowledgeBaseInternal: any = internalAction({
       throw new Error("Knowledge base not found");
     }
 
-    const memories = await ctx.runQuery(
-      internal.crystal.knowledgeBases.getKBMemoriesInternal,
-      { knowledgeBaseId: args.knowledgeBaseId, limit: 10000 }
-    ) as Array<{ _id: Id<"crystalMemories"> }>;
-
-    const archivedAt = Date.now();
-    for (const memory of memories) {
-      await ctx.runMutation(internal.crystal.knowledgeBases.archiveKnowledgeBaseMemoryInternal, {
-        memoryId: memory._id,
-        archivedAt,
-      });
+    // Every chunk, whoever may read it: a base closed to all agents must not keep its text active after a delete.
+    let archivedMemoryCount = 0;
+    for (let done = false; !done;) {
+      const batch: { archived: number; done: boolean; dashboardDelta: DashboardTotalsDelta } = await retryWriteConflicts(
+        () => ctx.runMutation(internal.crystal.knowledgeBases.archiveKnowledgeBaseBatchInternal, {
+          userId: args.userId,
+          knowledgeBaseId: args.knowledgeBaseId,
+          batch: 50,
+        }),
+      );
+      archivedMemoryCount += batch.archived;
+      done = batch.done;
+      if (hasDashboardTotalsDelta(batch.dashboardDelta)) {
+        await retryWriteConflicts(() => ctx.runMutation(
+          internal.crystal.knowledgeBases.applyKnowledgeBaseDashboardTotalsDeltaInternal,
+          { userId: args.userId, delta: batch.dashboardDelta },
+        ));
+      }
     }
 
-    await ctx.runMutation(internal.crystal.knowledgeBases.patchKnowledgeBaseInternal, {
-      userId: args.userId,
-      knowledgeBaseId: args.knowledgeBaseId,
-      patch: {
-        isActive: false,
-        updatedAt: archivedAt,
-      },
-    });
-
-    return {
-      knowledgeBaseId: args.knowledgeBaseId,
-      archivedMemoryCount: memories.length,
-    };
+    return { knowledgeBaseId: args.knowledgeBaseId, archivedMemoryCount };
   },
 });
 
@@ -2951,6 +2824,7 @@ export const backfillKBEmbeddings = internalAction({
       }) as Array<{
         _id: Id<"crystalMemories">;
         userId?: string;
+        title?: string;
         content?: string;
         summary?: string;
         recallText?: string;
@@ -2967,11 +2841,11 @@ export const backfillKBEmbeddings = internalAction({
       );
 
       // Phase 3: Batch embed all texts in a single API call
-      const texts = memoriesWithContent.map(({ effectiveText }) => effectiveText);
+      const texts = memoriesWithContent.map(({ effectiveText }) => mainVectorText(effectiveText));
       const embeddings = await batchEmbedTexts(texts, ctx, {
         userId: args.userId,
         source: "knowledgeBases.backfillKnowledgeBaseEmbeddings",
-      });
+      }, memoriesWithContent.map(({ memory }) => memory.title));
 
       // Phase 4: Collect successful embeddings and write them all in one mutation
       const patchItems: Array<{
@@ -3100,6 +2974,7 @@ const batchEmbedTexts = async (
   texts: string[],
   ctx?: Pick<any, "runQuery" | "runMutation" | "scheduler">,
   accounting?: { userId?: string; source?: string },
+  titles?: ReadonlyArray<string | null | undefined>,
 ): Promise<(number[] | null)[]> => {
   if (texts.length === 0) return [];
   if (!ctx || !accounting?.userId) return texts.map(() => null);
@@ -3108,7 +2983,7 @@ const batchEmbedTexts = async (
     return await embedTextsWithUserOpenRouter(ctx, texts, {
       userId: accounting.userId,
       source: accounting.source ?? "knowledgeBases.batchEmbedTexts",
-    });
+    }, titles);
   } catch (error) {
     // F8: re-throw cap-exceeded so the caller (backfillKBEmbeddings) aborts the
     // whole batch immediately — no point retrying remaining chunks if the user
@@ -3223,7 +3098,7 @@ const runKnowledgeBaseQuery: any = async (
     allowIndexedFill?: boolean;
     skipAccessBookkeeping?: boolean;
   }
-) : Promise<{ knowledgeBase: KnowledgeBaseDoc; memories: Array<any>; retrieval?: Record<string, any>; degradation?: Record<string, any> } | { knowledgeBase: KnowledgeBaseDoc; memories: []; retrieval?: Record<string, any>; degradation?: Record<string, any> }> => {
+) : Promise<{ knowledgeBase: KnowledgeBaseDoc; memories: Array<any>; retrieval?: Record<string, any>; degradation?: Record<string, any> } | { knowledgeBase: KnowledgeBaseDoc; memories: []; warnings?: string[]; retrieval?: Record<string, any>; degradation?: Record<string, any> }> => {
   const knowledgeBase = await ctx.runQuery(
     internal.crystal.knowledgeBases.getKnowledgeBaseByIdInternal,
     { knowledgeBaseId: args.knowledgeBaseId }
@@ -3236,7 +3111,12 @@ const runKnowledgeBaseQuery: any = async (
   const { effectiveAgentId, queryChannel } =
     resolveDirectKnowledgeBaseQueryContext(knowledgeBase, args);
   if (!isKnowledgeBaseVisibleToAgent(knowledgeBase, effectiveAgentId, queryChannel ?? "")) {
-    return { knowledgeBase, memories: [] };
+    const reason = !knowledgeBase.isActive
+      ? "This knowledge base is not active, so it was not searched."
+      : effectiveAgentId
+        ? "This knowledge base is limited to certain agents, and the agentId of this request is not one of them, so it was not searched."
+        : "This knowledge base is limited to certain agents, so it was not searched. Pass the agentId of an agent that may read it.";
+    return { knowledgeBase, memories: [], warnings: [reason] };
   }
 
   const normalizedLimit = Math.min(Math.max(args.limit ?? 8, 1), 20);
@@ -3307,9 +3187,17 @@ const runKnowledgeBaseQuery: any = async (
   ]);
 
   const vectorScoreMap = new Map<string, number>();
+  const passages = new Map<string, string>();
   for (const result of vectorResults) {
     vectorScoreMap.set(String(result.memoryId), result.score ?? 0);
+    if (result.passage) passages.set(String(result.memoryId), result.passage);
   }
+  // The scorer's relevance floor is on the hosted scale. A tuned local model is scaled onto it for scoring only: the
+  // returned rows keep the raw score, because the recall ranking applies its own scale to them.
+  const kbVectorScale = localRecallTuning()?.knowledgeBaseVectorScale;
+  const scoredVectorMap = kbVectorScale
+    ? new Map([...vectorScoreMap].map(([id, score]) => [id, scaleVectorScore(score, kbVectorScale)]))
+    : vectorScoreMap;
 
   const candidateIds = Array.from(new Set<string>([
     ...vectorResults.map((result) => String(result.memoryId)),
@@ -3433,10 +3321,12 @@ const runKnowledgeBaseQuery: any = async (
     candidateDocs,
     args,
     knowledgeBase,
-    vectorScoreMap,
+    scoredVectorMap,
     queryChannel,
     compactRecallEnabled,
-  ).slice(0, normalizedLimit);
+  ).slice(0, normalizedLimit)
+    .map((memory) => kbVectorScale ? { ...memory, vectorScore: vectorScoreMap.get(memory.memoryId) ?? 0 } : memory)
+    .map((memory) => passages.has(memory.memoryId) ? { ...memory, passage: passages.get(memory.memoryId) } : memory);
 
   if (ranked.length > 0 && args.skipAccessBookkeeping !== true) {
     await ctx.runMutation(internal.crystal.mcp.bumpAccessCounts, {

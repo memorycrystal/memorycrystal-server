@@ -4,21 +4,25 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { request } from "node:http";
-import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { assertPinnedDigest, checkOllama, DEFAULT_OLLAMA_MODEL } from "../local/src/cli/ollama.mjs";
+import { assertPinnedDigest, checkModelName, checkOllama, DEFAULT_OLLAMA_MODEL } from "../local/src/cli/ollama.mjs";
 import { ensureConvexBackend } from "../local/src/convex-backend/index.mjs";
 import { acquireFileLock } from "../local/src/convex-backend/lock.mjs";
+import { removeTree } from "../local/src/convex-backend/remove-tree.mjs";
 import { HOME_LAYOUT, initLocalMemoryCrystal } from "../local/src/local/init.mjs";
 import { ConfigError, INTERNAL_PORTS, readConfig } from "./config.mjs";
 import { createGateway } from "./gateway.mjs";
+import { createModelQueue } from "./model-queue.mjs";
 import { clearLeftoverRuns } from "./recovery.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OLLAMA_ROOT = "/opt/ollama";
-const MAX_MODEL_THREADS = 4;
+/** The model a new server starts with. It never changes afterwards: stored vectors only compare with the model that made them. */
+const NEW_SERVER_MODEL = "embeddinggemma:300m-qat-q8_0";
+/** The model behind its queue, so a recall never waits for a burst of saves. */
 const OLLAMA_URL = `http://127.0.0.1:${INTERNAL_PORTS.ollama}`;
 const log = (message) => console.log(`[memory-crystal] ${message}`);
 
@@ -28,9 +32,19 @@ let backend = null;
 let server = null;
 let shutdown = null;
 
+/** The model logs dozens of lines at each start and ten more for every text, which buries everything else. Only trouble is kept. */
+const isModelNoise = (line) => /^\[GIN\].*\| 200 \|/.test(line) ||
+  !/^\[GIN\]|level=(?:WARN|ERROR|FATAL)|\b(?:error|panic|fatal|fail(?:ed|ure)?|killed|out of memory|unable)\b/i.test(line);
+
 /** Starts a service with only the environment it needs: never the owner's key. An exit nobody asked for ends the whole server. */
-function startChild(name, command, args, env) {
-  const child = spawn(command, args, { stdio: ["ignore", "inherit", "inherit"], env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+function startChild(name, command, args, env, isNoise = null) {
+  const output = isNoise ? "pipe" : "inherit";
+  const child = spawn(command, args, { stdio: ["ignore", output, output], env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+  if (isNoise) {
+    for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+      createInterface({ input: from }).on("line", (line) => { if (!isNoise(line)) to.write(`${line}\n`); });
+    }
+  }
   const exited = new Promise((resolve) => {
     child.once("error", (error) => resolve(error.message));
     child.once("exit", (code, signal) => resolve(`code ${code}, signal ${signal}`));
@@ -96,24 +110,30 @@ async function databaseProgram(cacheDir) {
 
 async function start(config, state) {
   startChild("ollama", join(OLLAMA_ROOT, "bin/ollama"), ["serve"], {
-    OLLAMA_HOST: `127.0.0.1:${INTERNAL_PORTS.ollama}`, OLLAMA_MODELS: join(OLLAMA_ROOT, "models"),
+    OLLAMA_HOST: `127.0.0.1:${INTERNAL_PORTS.model}`, OLLAMA_MODELS: join(OLLAMA_ROOT, "models"),
     OLLAMA_NO_CLOUD: "1", OLLAMA_NOPRUNE: "1", OLLAMA_NUM_PARALLEL: "1", OLLAMA_MAX_LOADED_MODELS: "1",
     // Without this the model starts a thread per CPU of the host (48 on Railway), and one short embedding takes most of a minute.
-    LLAMA_ARG_THREADS: String(Math.min(MAX_MODEL_THREADS, availableParallelism())),
-  });
+    // Several threads wait for each other by spinning: on a busy shared host four of them used ten times the CPU and were slower.
+    LLAMA_ARG_THREADS: "1",
+  }, isModelNoise);
+  const modelQueue = createModelQueue({ target: INTERNAL_PORTS.model });
+  modelQueue.once("error", (error) => stop(1, `the model queue failed: ${error.message}`));
+  modelQueue.listen(INTERNAL_PORTS.ollama, "127.0.0.1");
   if (config.container) {
-    const cleared = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), acquireFileLock);
-    if (cleared.length > 0) log("The last container did not stop cleanly; cleared its run record. Memories are untouched.");
+    const { cleared, left } = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), { acquireFileLock, removeTree });
+    if (left.length > 0) log(`Could not delete the temporary files of an earlier run (${left.join(", ")}). They only use disk space.`);
+    if (cleared.length + left.length > 0) log("The last container did not stop cleanly; cleared its run record. Memories are untouched.");
   }
   log("Preparing the database program");
   const { binaryPath } = await databaseProgram(config.cacheDir);
 
-  log("Checking the embedding model");
-  await waitFor("Ollama", () => checkOllama(OLLAMA_URL, DEFAULT_OLLAMA_MODEL), 60_000);
-  const { digest } = await checkOllama(OLLAMA_URL, DEFAULT_OLLAMA_MODEL, { embed: true });
   const instance = await readFile(join(config.home, HOME_LAYOUT.instance), "utf8").then(JSON.parse, (error) => (error.code === "ENOENT" ? null : Promise.reject(error)));
+  const model = instance ? checkModelName(instance.deploymentEnv?.CRYSTAL_OLLAMA_EMBEDDING_MODEL ?? DEFAULT_OLLAMA_MODEL) : NEW_SERVER_MODEL;
+  log(`Checking the embedding model (${model})`);
+  await waitFor("Ollama", () => checkOllama(OLLAMA_URL, model), 60_000);
+  const { digest } = await checkOllama(OLLAMA_URL, model, { embed: true });
   const pinned = instance?.deploymentEnv?.CRYSTAL_OLLAMA_EMBEDDING_DIGEST;
-  if (pinned) assertPinnedDigest(DEFAULT_OLLAMA_MODEL, pinned, digest);
+  if (pinned) assertPinnedDigest(model, pinned, digest);
 
   log("Starting the database (the first start, or an update, takes a minute or two)");
   const result = await initLocalMemoryCrystal({
@@ -121,7 +141,14 @@ async function start(config, state) {
     port: INTERNAL_PORTS.backend, sitePort: INTERNAL_PORTS.site,
     deploymentEnv: {
       CRYSTAL_EMBEDDING_PROFILE: "local-ollama", CRYSTAL_OLLAMA_URL: OLLAMA_URL,
-      CRYSTAL_OLLAMA_EMBEDDING_MODEL: DEFAULT_OLLAMA_MODEL, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest,
+      CRYSTAL_OLLAMA_EMBEDDING_MODEL: model, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest,
+    },
+    runtimeEnv: {
+      // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
+      CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic",
+      // Only finds candidates: distinctFacts.ts then demands the same words. This model scores a short note at 0.86
+      // against itself without "the" and "is", which the default of 0.95 never looks at.
+      MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD: "0.8",
     },
   });
   backend = result.backend;
@@ -130,6 +157,8 @@ async function start(config, state) {
 
   startChild("mcp bridge", process.execPath, [join(root, "mcp/dist/index.js")], {
     HOST: "127.0.0.1", PORT: String(INTERNAL_PORTS.bridge), MEMORY_CRYSTAL_API_URL: result.siteUrl, NODE_ENV: "production",
+    CRYSTAL_EXECUTE_TIMEOUT_MS: "20000", // one shared CPU: several calls at the same moment wait for each other
+    MCP_CALLER_VERIFIED: "1", // the gateway checked the key, and nothing outside this container reaches the bridge
     ...(config.toolMode && { CRYSTAL_TOOL_MODE: config.toolMode }),
   });
   await waitFor("The MCP bridge", bridgeHealthy, 30_000);
@@ -144,7 +173,7 @@ try {
   const config = readConfig();
   const state = { ready: false, token: null };
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => stop(0, signal));
-  server = createGateway({ apiKey: config.apiKey, state, publicDomain: config.publicDomain });
+  server = createGateway({ apiKey: config.apiKey, state, publicDomain: config.publicDomain, allowedOrigins: config.allowedOrigins });
   server.once("error", (error) => stop(1, `the gateway failed: ${error.message}`));
   server.listen(config.port, () => log(`Listening on port ${config.port}`));
   starting = start(config, state);

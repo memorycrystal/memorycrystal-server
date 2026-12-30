@@ -8,7 +8,9 @@ import type { ActionCtx } from "../_generated/server";
 import { finalizeEmbeddingInput } from "./embeddingInput";
 import { requestHedged, type HedgeAdmission } from "./hedgedRequest";
 import { requestOpenRouter, recordMissingOpenRouterKey } from "./providerGateway";
+import { awaitEnqueue } from "./requestEnqueues";
 import {
+  embeddedTitle,
   requestOllamaEmbeddings,
   resolveLocalEmbeddingProfile,
   verifyOllamaPin,
@@ -46,12 +48,16 @@ function activeVectorModel(profile: LocalEmbeddingProfile | null): string {
 
 /**
  * Cache scope: a vector cached without a digest pin (ILL-1651), or under another pin, is never served to a pinned
- * profile, and a model with task prefixes (ILL-1658) never serves a document vector to a query or the reverse.
+ * profile, and a model with task prefixes (ILL-1658) never serves a document vector to a query or the reverse. A title
+ * is part of the key only where it is part of the embedded text.
  */
-function embedCacheKey(profile: LocalEmbeddingProfile | null, userId: string, text: string, purpose: EmbeddingPurpose): string {
+function embedCacheKey(
+  profile: LocalEmbeddingProfile | null, userId: string, text: string, purpose: EmbeddingPurpose, title?: string | null,
+): string {
   const pin = profile?.kind === "ollama" && profile.digest ? `@${profile.digest}` : "";
   const task = profile?.kind === "ollama" && profile.taskPrefixes ? `#${purpose}` : "";
-  return `${activeVectorModel(profile)}${pin}${task}:personal:${userId}:${text}`;
+  const titled = profile?.kind === "ollama" ? embeddedTitle(profile, purpose, title) : "";
+  return `${activeVectorModel(profile)}${pin}${task}:personal:${userId}:${titled ? `${JSON.stringify(titled)}:` : ""}${text}`;
 }
 
 type CacheScope = { profile: LocalEmbeddingProfile | null; userId: string; memoryKey: string; persistentKey: string | null };
@@ -66,6 +72,7 @@ async function openCacheScope(
   userId: string,
   text: string,
   purpose: EmbeddingPurpose,
+  title?: string | null,
 ): Promise<CacheScope> {
   const profile = resolveLocalEmbeddingProfile();
   await assertLocalIndexModel(ctx, profile);
@@ -74,7 +81,7 @@ async function openCacheScope(
   return {
     profile,
     userId,
-    memoryKey: embedCacheKey(profile, userId, text, purpose),
+    memoryKey: embedCacheKey(profile, userId, text, purpose, title),
     persistentKey: persistent ? await localQueryEmbeddingCacheKey(profile, purpose, userId, input) : null,
   };
 }
@@ -117,7 +124,9 @@ async function writeCachedEmbedding(
   }
   embedTextCache.set(scope.memoryKey, { expiresAt: Date.now() + EMBED_TEXT_CACHE_TTL_MS, value: vector });
   if (scope.persistentKey && scope.profile?.kind === "ollama") {
-    await storeLocalQueryEmbedding(ctx, scope.persistentKey, scope.userId, vector.slice(0, scope.profile.nativeDimensions));
+    // The recall that computed the vector searches with it now; the request only waits for this write at its end.
+    const native = vector.slice(0, scope.profile.nativeDimensions);
+    await awaitEnqueue(ctx, storeLocalQueryEmbedding(ctx, scope.persistentKey, scope.userId, native));
   }
 }
 
@@ -153,6 +162,8 @@ type EmbedTextOptions = {
   onHedgeSent?: () => void;
   /** What the text is embedded for; "document" (a memory) unless set. Only local task-prefixed models use it. */
   purpose?: EmbeddingPurpose;
+  /** The memory's title. Only a local model with titled documents embeds it; the hosted input never changes. */
+  title?: string | null;
 };
 
 /** Shared user-attributed embedding helper used by recall writes and repair. */
@@ -163,7 +174,7 @@ export async function embedText(
   options?: EmbedTextOptions,
 ): Promise<number[] | null> {
   if (!accounting.userId) return null;
-  const scope = await openCacheScope(ctx, accounting.userId, text, options?.purpose ?? "document");
+  const scope = await openCacheScope(ctx, accounting.userId, text, options?.purpose ?? "document", options?.title);
   const cached = await readCachedEmbedding(ctx, scope);
   if (cached) return cached;
 
@@ -194,7 +205,7 @@ export async function embedTextDetailed(
 ): Promise<OpenRouterEmbeddingResult> {
   if (!accounting.userId) return { ok: false, reason: "provider_error" };
 
-  const scope = await openCacheScope(ctx, accounting.userId, text, options?.purpose ?? "document");
+  const scope = await openCacheScope(ctx, accounting.userId, text, options?.purpose ?? "document", options?.title);
   const cached = await readCachedEmbedding(ctx, scope, options?.signal);
   if (cached) return { ok: true, embedding: cached, keySource: scope.profile?.kind === "ollama" ? "local" : "personal" };
 
@@ -446,7 +457,7 @@ export async function embedTextWithUserOpenRouterDetailed(
   if (profile?.kind === "ollama") {
     // Local and unmetered: no key, cap, accounting or hedge, and never a cloud fallback.
     const local = await requestOllamaEmbeddings(
-      profile, options?.purpose ?? "document", [trimmed], REQUIRED_EMBEDDING_DIMENSIONS, options?.signal,
+      profile, options?.purpose ?? "document", [trimmed], REQUIRED_EMBEDDING_DIMENSIONS, options?.signal, [options?.title],
     );
     if (local.ok) return { ok: true, embedding: local.embeddings[0], keySource: "local" };
     return { ok: false, reason: "provider_error", ...(local.status === undefined ? {} : { status: local.status }) };
@@ -507,6 +518,7 @@ export async function embedTextsWithUserOpenRouter(
   ctx: EmbeddingCtx,
   texts: string[],
   accounting: EmbeddingAccounting,
+  titles?: ReadonlyArray<string | null | undefined>,
 ): Promise<(number[] | null)[]> {
   const inputs = texts
     .map((text, index) => ({ text: finalizeEmbeddingInput(text), index }))
@@ -517,7 +529,10 @@ export async function embedTextsWithUserOpenRouter(
   const profile = resolveLocalEmbeddingProfile();
   await assertLocalIndexModel(ctx, profile);
   if (profile?.kind === "ollama") {
-    const local = await requestOllamaEmbeddings(profile, "document", inputs.map((item) => item.text), REQUIRED_EMBEDDING_DIMENSIONS);
+    const local = await requestOllamaEmbeddings(
+      profile, "document", inputs.map((item) => item.text), REQUIRED_EMBEDDING_DIMENSIONS, undefined,
+      inputs.map((item) => titles?.[item.index]),
+    );
     if (local.ok) {
       for (let index = 0; index < inputs.length; index += 1) results[inputs[index].index] = local.embeddings[index];
     }
