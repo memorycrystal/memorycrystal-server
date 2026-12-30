@@ -149,7 +149,7 @@ function namesOldValueOf(newer: DatedText, older: DatedText): boolean {
   }));
 }
 
-const plainSentence = (text: string) => !/[?\n<>≤≥]|[.!;]\s+\S|\b(?:not|never|no|none|nor|neither|without|cannot)\b|\p{L}n['’]t\b/iu.test(text.normalize("NFKC").trim());
+const plainSentence = (text: string) => !/[?<>≤≥\r\n\v\f\u0085\u2028\u2029]|[.!;]\s+\S|\b(?:not|never|no|none|nor|neither|without|cannot)\b|\p{L}n['’]t\b/iu.test(text.normalize("NFKC").trim());
 
 const sameTitle = (a: DatedText, b: DatedText) => [...subjectWords(a.title)].join(" ") === [...subjectWords(b.title)].join(" ");
 
@@ -208,6 +208,7 @@ const TAIL_WORDS = 6;
 const isTail = (words: readonly string[]) => words.length <= TAIL_WORDS && TAIL.test(words[0] ?? "") && (!TIME_TAIL.test(words[0]) || isTime(words.slice(1)));
 const valueParts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]/gu) ?? [];
 const PLAIN_VERB = /^(?:needs|requires|uses|holds|takes)$/;
+const strictParts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]|[^\p{L}\p{N}\s.,;:!?'’"]+/gu) ?? [];
 
 /**
  * True when both texts are one sentence with another number: "The rent for the depot is 4200 euros" and "... is 5100 euros".
@@ -227,13 +228,17 @@ function restatesWithOtherNumber(newer: DatedText, older: DatedText): boolean {
   const r29 = changedIn(datePrefix ? said.slice(extra) : said);
   if (before(named) && r29.length > 0 && r29.every((index) => index > named && /\d/.test(said[index + (datePrefix ? extra : 0)]) && /\d/.test(right[index]))) return true;
   if (!plainSentence(newer.text) || !plainSentence(older.text)) return false;
-  const left = datePrefix && isTime(said.slice(1, extra)) ? said.slice(extra) : extra > 0 && isTail(said.slice(right.length)) ? said.slice(0, right.length) : said;
-  const verb = named >= 0 ? named : right.findIndex((part, index) => PLAIN_VERB.test(part) || part === "runs" && right[index + 1] === "on");
-  if (!before(verb) || right.slice(0, verb).some((part) => /^(?:that|which|who)$/.test(part))) return false;
-  const changed = changedIn(left);
-  const numbers = right.flatMap((part, index) => index > verb && /\d/.test(part) ? [index] : []);
+  const words = strictParts(newer.text);
+  const base = strictParts(older.text);
+  const more = words.length - base.length;
+  const left = more > 0 && more <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text) && isTime(words.slice(1, more)) ? words.slice(more) : more > 0 && isTail(words.slice(base.length)) ? words.slice(0, base.length) : words;
+  const valueAt = base.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
+  const verb = valueAt >= 0 ? valueAt : base.findIndex((part, index) => PLAIN_VERB.test(part) || part === "runs" && base[index + 1] === "on");
+  if (verb < 1 || subjectWords(base.slice(0, verb).join(" ")).size === 0 || base.slice(0, verb).some((part) => /^(?:that|which|who)$/.test(part))) return false;
+  const changed = left.length === base.length ? base.flatMap((part, index) => part === left[index] ? [] : [index]) : [];
+  const numbers = base.flatMap((part, index) => index > verb && /\d/.test(part) ? [index] : []);
   const plain = /^\d+(?:[.,:]\d+)*$/;
-  return changed.length === 1 && numbers.length === 1 && changed[0] === numbers[0] && plain.test(left[changed[0]]) && plain.test(right[changed[0]]);
+  return changed.length === 1 && numbers.length === 1 && changed[0] === numbers[0] && plain.test(left[changed[0]]) && plain.test(base[changed[0]]);
 }
 
 /** True when `newer` can stand in for `older` in an answer: an update of it that is about the same subject. */
