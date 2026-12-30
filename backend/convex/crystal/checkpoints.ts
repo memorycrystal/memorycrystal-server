@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "../_generated/server";
 import { CHECKPOINT_LIMITS, type UserTier } from "../../shared/tierLimits";
 import { deriveTier } from "./userProfiles";
+import { checkpointVisibleInChannel } from "./channelVisibility";
 
 const CHECKPOINT_SOURCE_VERSION = 1;
 const CHECKPOINT_BYTE_LIMIT = 750_000;
@@ -308,7 +309,7 @@ export const listCheckpointsForUserInternal = internalQuery({
     const retained = await listRetainedCheckpoints(ctx, userId);
     const checkpoints = retained
       .filter((checkpoint: any) =>
-        (!channel || checkpoint.channel === channel) &&
+        checkpointVisibleInChannel(checkpoint.channel, channel) &&
         (!sessionKey || checkpoint.sessionKey === sessionKey)
       )
       .slice(0, Math.min(Math.max(limit, 1), 100));

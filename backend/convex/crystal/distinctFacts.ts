@@ -5,6 +5,8 @@
  * "distinct" only keeps two similar memories; a wrong "same" loses a fact, so every rule leans towards keeping both.
  */
 
+import { relativeIndentLines } from "./contentHash";
+
 /** Words that carry no fact of their own. "A" does (hepatitis A), and so do tense, modality and pronouns. */
 const FILLER = new Set(["the", "is", "are", "be", "do", "does", "that", "also", "please"]);
 
@@ -51,6 +53,16 @@ function tokensOf(text: string, kind: "title" | "text" = "text"): string[] {
 
 export type FactText = { title?: string | null; text: string };
 
+/**
+ * The indentation of each line and how many words it holds, or "" when no line is indented further than another. In YAML,
+ * Python or a nested list the same words under other indentation have another structure.
+ */
+export function indentShape(text: string): string {
+  const lines = relativeIndentLines(text);
+  if (!lines) return "";
+  return lines.filter(Boolean).map((line) => `${/^[ \t]*/.exec(line)![0]}${tokensOf(line).length}`).join("\n");
+}
+
 /** True when the words that both lists have come in the same order. */
 function sharedInOrder(words: string[], others: string[]): boolean {
   let position = 0;
@@ -71,6 +83,7 @@ export function statesDistinctFact(newer: FactText, existing: FactText): boolean
   const text = tokensOf(existing.text);
   const newerText = tokensOf(newer.text);
   if (newerText.length !== text.length || newerText.some((token, index) => token !== text[index])) return true;
+  if (indentShape(newer.text) !== indentShape(existing.text)) return true;
   const title = tokensOf(existing.title ?? "", "title");
   const newerTitle = tokensOf(newer.title ?? "", "title");
   const known = new Set([...title, ...tokensOf(existing.text, "title")]);

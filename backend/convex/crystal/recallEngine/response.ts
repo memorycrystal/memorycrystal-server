@@ -3,6 +3,9 @@ import { isSecretKeyName, REDACTED_VALUE, redactSecrets } from "../redactSecrets
 import { buildCoverageDiagnostics, buildPromotionCandidates } from "../recallCoverage";
 import { finalizeRecallTimings } from "../recallTimings";
 import type { RecallRuntime } from "./types";
+import { RECALL_MODE_PRESETS } from "./presets";
+import { isRecallMemoryVisible, recallRequestAllowlist, requestProjectIdentity } from "./memoryPolicy";
+import { passesStoreCategoryTagFilters } from "./scope";
 
 function redactStringFields<T extends Record<string, any>>(row: T, fields: string[]): T {
   const shaped: Record<string, any> = { ...row };
@@ -51,7 +54,7 @@ function redactMetadata(metadata: unknown): unknown {
   return reserialized === JSON.stringify(parsed) ? metadata : reserialized;
 }
 
-const AGENT_READ_TEXT_FIELDS = ["title", "content", "summary", "passage"] as const;
+const AGENT_READ_TEXT_FIELDS = ["title", "content", "storedContent", "summary", "passage"] as const;
 // String arrays an agent can write back through update, edit and supersede.
 // Each element is redacted like flat text (ILL-360).
 const AGENT_READ_ARRAY_FIELDS = ["tags", "actionTriggers"] as const;
@@ -192,7 +195,8 @@ export function recallFiltersApplied(state: RecallRuntime): string[] {
 
 /**
  * Coverage of the ranked memories. Without a strong result, a long list is mostly near misses, so a local profile may
- * return only the first few. A filter lifts that limit, because the caller then wants what it selects.
+ * return only the first few. A filter or a mode other than general lifts that limit, because the caller then wants what it
+ * selects.
  */
 function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any[], filtersApplied: string[]) {
   const localTuning = localRecallTuning();
@@ -204,13 +208,43 @@ function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any
   });
   const coverage = diagnose(ranked);
   const limits = localTuning?.weakResultLimit;
-  const filtered = filtersApplied.some((name) => name !== "channel" && name !== "sessionKey");
+  const mode = state.request.mode;
+  const filtered = filtersApplied.some((name) => name !== "channel" && name !== "sessionKey") ||
+    (mode !== "general" && Object.prototype.hasOwnProperty.call(RECALL_MODE_PRESETS, mode));
   if (!limits || coverage.quality !== "weak" || filtered) return { memories: ranked, coverage };
   const best = Math.max(0, ...ranked.filter((memory) => !memory.knowledgeBaseId).map((memory) => memory.score ?? 0));
   const limit = best >= limits.someFrom ? limits.some : limits.few;
   let own = 0;
   const memories = ranked.filter((memory) => memory.knowledgeBaseId || ++own <= limit);
   return { memories, coverage: memories.length < ranked.length ? diagnose(memories) : coverage };
+}
+
+export const RECALL_CHANNEL_HINT =
+  "Nothing found without channel: this searched memories saved without a channel and messages outside private channels. A chat keeps its own memories and messages in its channel; if this chat has one, repeat the call with channel set to it.";
+export const MESSAGES_CHANNEL_HINT =
+  "Nothing found without channel: this searched only messages saved without a channel or in a shared work channel. A chat keeps its own messages in its channel; if this chat has one, repeat the call with channel set to it.";
+
+export const CHANNEL_LESS_NOTICE =
+  "Memories saved without a channel are not searched with a channel that has a colon; recall without a channel, or with a bare one such as general, to include them.";
+
+/**
+ * A recall in a channel with a colon leaves out memories saved without a channel. When such a recall finds little and the
+ * account holds such memories, the coverage note says so, so that the agent does not conclude nothing is stored. It names
+ * no memory, count or channel. The check is one indexed read of at most 50 rows, made only on this weak or empty path, and
+ * counts only memories that pass the store, category and tag filters. It is skipped when dropping the channel would not
+ * bring those memories in: a request limited to named knowledge bases, a session, a project or an agent's own memories,
+ * or one that already sees them (the work-channel visibility setting).
+ */
+export async function addChannelLessNotice(state: RecallRuntime, body: Record<string, any>): Promise<void> {
+  const coverage = body.diagnostics?.coverage;
+  const { channel, hasKnowledgeBaseScope, agentPool, scopeToSession } = state.request;
+  if (!channel?.includes(":") || !coverage || coverage.quality === "strong") return;
+  if (hasKnowledgeBaseScope || scopeToSession || (agentPool && agentPool !== "account")) return;
+  const project = requestProjectIdentity(state.request);
+  if (project.projectId || project.repoSlug) return;
+  if (isRecallMemoryVisible(undefined, channel, { allowlist: recallRequestAllowlist() })) return;
+  const sample = await state.ports.sampleChannelLessMemories?.().catch(() => []) ?? [];
+  if (sample.some((memory) => passesStoreCategoryTagFilters(memory, state.request))) coverage.note = [coverage.note, CHANNEL_LESS_NOTICE].filter(Boolean).join(" ");
 }
 
 export function buildRecallHttpBody(
@@ -229,10 +263,12 @@ export function buildRecallHttpBody(
   const degradation = state.degradation.current();
   // ILL-1241: coverage and promotion candidates above read full content; only the returned memories are cut.
   const maxContentChars = state.request.maxContentChars;
+  const foundNothing = memories.length === 0 && assetContexts.length === 0 && filteredMessageMatches.length === 0;
   return {
     memories: maxContentChars === undefined ? memories : memories.map((memory) => capMemoryContent(memory, maxContentChars)),
     assetContexts,
     messageMatches: state.ports.shapeMessages(filteredMessageMatches, state.ports.includeEmbeddings()),
+    ...(foundNothing && !state.request.channel && !state.request.hasKnowledgeBaseScope ? { channelHint: RECALL_CHANNEL_HINT } : {}),
     ...(promotionCandidates.length > 0 ? { promotionCandidates } : {}),
     degraded: degradation !== undefined,
     ...(degradation ? { degradation } : {}),

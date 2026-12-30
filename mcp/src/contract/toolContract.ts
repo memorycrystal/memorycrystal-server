@@ -125,6 +125,12 @@ export function trimRecallMessages(rows: unknown, contentMax = RECALL_MESSAGE_CO
     .map((row) => trimRecallMessage(row, contentMax));
 }
 
+/** The backend's hint for a search without channel that found nothing, as a field to spread into a result. */
+export function channelHintOf(raw: unknown): { channelHint?: string } {
+  const hint = raw !== null && typeof raw === "object" ? (raw as { channelHint?: unknown }).channelHint : undefined;
+  return typeof hint === "string" ? { channelHint: hint } : {};
+}
+
 /** Drop `contradictionCheck` from a write response. The check no longer exists; the API still sends the field for old clients. */
 export function trimWriteResponse<T>(result: T): T {
   if (!result || typeof result !== "object" || !("contradictionCheck" in result)) return result;
@@ -183,7 +189,7 @@ const CHANGES = { readOnlyHint: false, destructiveHint: true, openWorldHint: fal
 const ADDS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
 const scopeFields = {
-  channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included"),
+  channel: z.string().optional().describe("Channel or peer scope. A channel such as coder:general also returns memories saved to its parts, coder or general; a group or numeric-peer channel such as slack:123 returns only its own. Memories saved without a channel are returned with no channel or a bare channel such as general, and left out for any channel with a colon"),
   sessionKey: z.string().optional().describe("Session key for transcript-aware recall"),
   agentId: z.string().optional().describe("Agent identifier for scoped KB visibility and source-role ranking"),
   projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Memories of other projects are left out"),
@@ -220,20 +226,20 @@ export const crystal_recall: ToolContract = {
 export const crystal_remember: ToolContract = {
   name: "crystal_remember",
   title: "Remember",
-  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
+  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
   route: { method: "POST", path: "/api/mcp/capture" },
   trimmer: "trimRememberResponse",
   annotations: ADDS,
   input: {
     title: z.string().min(5).max(500).describe("Short descriptive title, 5 to 500 characters; under 80 reads best"),
     content: z.string().min(1).max(50000).describe("Memory content, at most 50,000 characters"),
-    store: z.enum(memoryStores).describe("Memory store"),
+    store: z.enum(memoryStores).describe("Memory store. Store sensory with category conversation is refused: conversation transcripts are kept as messages. Save a conversation as episodic"),
     category: z.enum(memoryCategories).describe("Memory category"),
     tags: z.array(z.string()).optional().describe("Tags for the memory: at most 50, each up to 100 characters"),
     confidence: z.number().min(0).max(1).optional().describe("Confidence score 0-1"),
     valence: z.number().min(-1).max(1).optional().describe("Emotional valence -1 to 1"),
     arousal: z.number().min(0).max(1).optional().describe("Arousal level 0-1"),
-    channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is found only by calls that pass the same channel; leave it out to find the memory everywhere"),
+    channel: z.string().optional().describe("Channel or peer scope. A memory saved with a channel is found by calls with that channel, and one saved to general or coder also by calls with coder:general (not by group or numeric-peer channels). Leave it out to save it without a channel: calls with no channel or a bare channel such as general find it, calls with a channel that has a colon do not"),
     agentId: z.string().optional().describe("Agent/profile identifier to store in metadata"),
     projectId: z.string().optional().describe("Project name or ID, spelled the same way each time. Recall for other projects leaves this memory out"),
     repoSlug: z.string().optional().describe("Repository slug for automatic project-store scoping"),
@@ -431,6 +437,7 @@ export const crystal_checkpoint: ToolContract = {
     limit: z.number().int().min(1).max(100).optional().describe("Maximum checkpoints to list"),
     createdBy: z.string().optional().describe("Optional creator label; the backend currently ignores this field"),
     channel: z.string().optional().describe("Channel identifier"),
+    agentId: z.string().optional().describe("Agent identifier for knowledge-base visibility in listed summaries"),
   },
 };
 
@@ -512,7 +519,7 @@ export const crystal_create_knowledge_base: ToolContract = {
     sourceRole: z.string().optional().describe("Optional source role, e.g. canonical_reference, voice_style, client_context"),
     agentId: z.string().optional().describe("Optional agent identifier"),
     agentIds: z.array(z.string()).optional().describe("Optional agent allowlist"),
-    channel: z.string().optional().describe("Optional channel to associate with this knowledge base"),
+    channel: z.string().optional().describe("Optional channel, used as the scope when scope is left out"),
     peerScopePolicy: z.enum(["strict", "permissive"]).optional().describe("Peer scope policy for the knowledge base"),
   },
 };
@@ -728,6 +735,7 @@ const recallResult = z.object({
   degraded: z.boolean().optional(),
   retrieval: z.record(z.string(), z.unknown()).optional(),
   warnings: z.unknown().optional(),
+  channelHint: z.string().optional(),
 });
 const optionalString = z.string().optional();
 const optionalNumber = z.number().optional();
@@ -848,6 +856,7 @@ export const CODE_MODE_RESULT_SCHEMAS = {
       hasMore: z.boolean(),
       nextOffset: z.number().nullable(),
     }).optional(),
+    channelHint: z.string().optional(),
   }),
   RememberResult: z.union([
     z.object({

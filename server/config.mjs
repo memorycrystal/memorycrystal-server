@@ -11,6 +11,30 @@ const TOOL_MODES = ["classic", "hybrid"];
 
 export class ConfigError extends Error {}
 
+/** The origin a browser would send for `value` (scheme, host, port), or null when `value` is not one. */
+export function normalizeOrigin(value) {
+  try {
+    const url = new URL(String(value).trim());
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Browser origins besides the server's own that may use the MCP address, comma separated. */
+function readAllowedOrigins(value = "") {
+  const origins = [];
+  for (const entry of value.split(",").map((item) => item.trim()).filter(Boolean)) {
+    const origin = normalizeOrigin(entry);
+    // Nothing but scheme, host and port: a path, query or user name would never match what a browser sends.
+    if (!origin || entry.includes("*") || new URL(entry).href !== `${origin}/`) {
+      throw new ConfigError(`MEMORY_CRYSTAL_ALLOWED_ORIGINS takes origins such as https://app.example.com, separated by commas: no paths and no wildcards.`);
+    }
+    if (!origins.includes(origin)) origins.push(origin);
+  }
+  return origins;
+}
+
 export function readConfig(env = process.env) {
   const apiKey = env.MEMORY_CRYSTAL_API_KEY?.trim() ?? "";
   // Never echo the value: a rejected key is still a secret.
@@ -33,6 +57,7 @@ export function readConfig(env = process.env) {
     cacheDir: join(dataDir, "convex-backend"),
     publicDomain: /^[A-Za-z0-9.-]{1,253}$/.test(publicDomain) ? publicDomain : null,
     toolMode,
+    allowedOrigins: readAllowedOrigins(env.MEMORY_CRYSTAL_ALLOWED_ORIGINS),
     // Set by the Dockerfile. Leftover run records are only cleared when a dead container proves their processes are gone.
     container: env.MEMORY_CRYSTAL_CONTAINER === "1",
   };

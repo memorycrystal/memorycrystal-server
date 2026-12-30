@@ -60,6 +60,8 @@ interface RecallResult {
   /** Includes messageMatchesAvailable and messageScan when the message lane ran. */
   retrieval?: Record<string, unknown>;
   warnings?: unknown;
+  /** Set when a call without channel found nothing: what it searched, and to repeat it with the chat's channel. */
+  channelHint?: string;
 }
 
 interface TraceResult {
@@ -185,6 +187,8 @@ interface MessagesResult {
   messages: RecallMessage[];
   /** searchMessages only. Pass nextOffset as offset for the next page. */
   pagination?: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
+  /** Set when a call without channel and sessionKey found nothing: what it searched, and to repeat it with the chat's channel. */
+  channelHint?: string;
 }
 
 interface RememberedMemory {

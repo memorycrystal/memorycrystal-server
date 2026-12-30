@@ -1,6 +1,6 @@
 import { stableUserId } from "./auth";
 import { agentStampKey, preservedMetadataOrThrow } from "./agentStamp";
-import { findSameStampExactDuplicate, inSameProject, unionTags } from "./exactDuplicate";
+import { findSameStampExactDuplicate, holdsDetailsOf, inSameProject, unionTags } from "./exactDuplicate";
 import { MAX_TAGS } from "./writeInput";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
@@ -233,8 +233,10 @@ async function findExactDuplicateMemory(
     stampKey: string | null;
     metadata?: string;
     tags?: string[];
+    actionTriggers?: string[];
   },
 ) {
+  const details = { actionTriggers: args.actionTriggers, metadata: args.metadata };
   const hashed = await findSameStampExactDuplicate(ctx, {
     userId: args.userId,
     contentHash: args.contentHash,
@@ -244,6 +246,7 @@ async function findExactDuplicateMemory(
     stampKey: args.stampKey,
     metadata: args.metadata ?? "",
     tags: args.tags ?? [],
+    details,
   });
   if (hashed) return hashed;
 
@@ -266,7 +269,8 @@ async function findExactDuplicateMemory(
         memory.source === args.source &&
         agentStampKey(memory.metadata) === args.stampKey &&
         inSameProject(memory, { metadata: args.metadata }) &&
-        unionTags(memory.tags, args.tags).length <= Math.max(MAX_TAGS, memory.tags?.length ?? 0)
+        unionTags(memory.tags, args.tags).length <= Math.max(MAX_TAGS, memory.tags?.length ?? 0) &&
+        holdsDetailsOf(memory, details)
     ) ?? null
   );
 }
@@ -418,14 +422,12 @@ export const createMemoryInternal = internalMutation({
       stampKey: agentStampKey(args.metadata),
       metadata: args.metadata,
       tags: args.tags,
+      actionTriggers: args.actionTriggers,
     });
 
     if (duplicate) {
+      // The duplicate already holds every trigger of this save (findExactDuplicateMemory), so its own list stays whole.
       const existingTags = dedupeTags((duplicate.tags ?? []).concat(args.tags ?? []));
-      const nextActionTriggers =
-        args.actionTriggers !== undefined
-          ? normalizeActionTriggers(args.actionTriggers)
-          : duplicate.actionTriggers;
       const nextStrength = Math.max(duplicate.strength, args.strength ?? duplicate.strength);
       const nextCoreTier = computeCoreTier(existingTags);
       await patchMemoryAndSyncCleanupProjection(ctx, duplicate, {
@@ -437,7 +439,6 @@ export const createMemoryInternal = internalMutation({
         tags: existingTags,
         coreTier: nextCoreTier,
         ...(duplicate.contentHash ? {} : { contentHash }),
-        ...(args.actionTriggers !== undefined ? { actionTriggers: nextActionTriggers } : {}),
       }, now);
       if (nextStrength !== duplicate.strength) {
         await applyDashboardTotalsDelta(
@@ -445,9 +446,6 @@ export const createMemoryInternal = internalMutation({
           userId,
           buildStrengthDelta(duplicate.strength, nextStrength),
         );
-      }
-      if (args.actionTriggers !== undefined && !duplicate.archived) {
-        await replaceMemoryTriggerRows(ctx, userId, duplicate._id, nextActionTriggers, now);
       }
       return duplicate._id;
     }

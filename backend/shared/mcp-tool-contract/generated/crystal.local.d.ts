@@ -48,6 +48,8 @@ interface RecallResult {
   /** Includes messageMatchesAvailable and messageScan when the message lane ran. */
   retrieval?: Record<string, unknown>;
   warnings?: unknown;
+  /** Set when a call without channel found nothing: what it searched, and to repeat it with the chat's channel. */
+  channelHint?: string;
 }
 interface TraceResult {
   memory: { title: string; content: string; store: MemoryStore; category: MemoryCategory };
@@ -161,6 +163,8 @@ interface MessagesResult {
   messages: RecallMessage[];
   /** searchMessages only. Pass nextOffset as offset for the next page. */
   pagination?: { limit: number; offset: number; returned: number; hasMore: boolean; nextOffset: number | null };
+  /** Set when a call without channel and sessionKey found nothing: what it searched, and to repeat it with the chat's channel. */
+  channelHint?: string;
 }
 interface RememberedMemory {
   ok: true;
@@ -242,6 +246,7 @@ type CheckpointArgs = {
   /** Maximum checkpoints to list (min 1, max 100) */ limit?: number;
   /** Optional creator label; the backend currently ignores this field */ createdBy?: string;
   /** Channel identifier */ channel?: string;
+  /** Agent identifier for knowledge-base visibility in listed summaries */ agentId?: string;
 };
 interface CrystalMethods {
   /** Create a manual Memory Crystal checkpoint only when the user explicitly asks for a checkpoint or backup, or list checkpoints when mode is list. Creating one needs a label. Checkpoints are bounded durable-memory backups. The backend currently ignores createdBy and semanticSummary. Classic tool: crystal_checkpoint. */
@@ -255,7 +260,7 @@ type CreateKnowledgeBaseArgs = {
   /** Optional source role, e.g. canonical_reference, voice_style, client_context */ sourceRole?: string;
   /** Optional agent identifier */ agentId?: string;
   /** Optional agent allowlist */ agentIds?: string[];
-  /** Optional channel to associate with this knowledge base */ channel?: string;
+  /** Optional channel, used as the scope when scope is left out */ channel?: string;
   /** Peer scope policy for the knowledge base */ peerScopePolicy?: "strict" | "permissive";
 };
 interface CrystalMethods {
@@ -336,7 +341,7 @@ type RecallArgs = {
   /** Maximum message matches (0 disables them; default 3, maximum 10) (min 0, max 10) */ messageLimit?: number;
   /** Current capture turn id; a matching user message within the own-prompt suppression window is excluded */ turnId?: string;
   /** Widen the own-prompt echo suppression window in milliseconds; its effective default is at least 120 seconds, with a backend maximum of 24 hours (min 0) */ excludeRecentMessagesMs?: number;
-  /** Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included */ channel?: string;
+  /** Channel or peer scope. A channel such as coder:general also returns memories saved to its parts, coder or general; a group or numeric-peer channel such as slack:123 returns only its own. Memories saved without a channel are returned with no channel or a bare channel such as general, and left out for any channel with a colon */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
   /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;
@@ -365,19 +370,19 @@ interface CrystalMethods {
 type RememberArgs = {
   /** Short descriptive title, 5 to 500 characters; under 80 reads best (minLength 5, maxLength 500) */ title: string;
   /** Memory content, at most 50,000 characters (minLength 1, maxLength 50000) */ content: string;
-  /** Memory store */ store: "sensory" | "episodic" | "semantic" | "procedural" | "prospective";
+  /** Memory store. Store sensory with category conversation is refused: conversation transcripts are kept as messages. Save a conversation as episodic */ store: "sensory" | "episodic" | "semantic" | "procedural" | "prospective";
   /** Memory category */ category: "decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation";
   /** Tags for the memory: at most 50, each up to 100 characters */ tags?: string[];
   /** Confidence score 0-1 (min 0, max 1) */ confidence?: number;
   /** Emotional valence -1 to 1 (min -1, max 1) */ valence?: number;
   /** Arousal level 0-1 (min 0, max 1) */ arousal?: number;
-  /** Channel or peer scope. A memory saved with a channel is found only by calls that pass the same channel; leave it out to find the memory everywhere */ channel?: string;
+  /** Channel or peer scope. A memory saved with a channel is found by calls with that channel, and one saved to general or coder also by calls with coder:general (not by group or numeric-peer channels). Leave it out to save it without a channel: calls with no channel or a bare channel such as general find it, calls with a channel that has a colon do not */ channel?: string;
   /** Agent/profile identifier to store in metadata */ agentId?: string;
   /** Project name or ID, spelled the same way each time. Recall for other projects leaves this memory out */ projectId?: string;
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
-  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
+  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
   remember(args: RememberArgs): Promise<RememberResult>;
 }
 type ResearchCreateCollectionArgs = {
@@ -474,7 +479,7 @@ type WhatDoIKnowArgs = {
   /** Maximum results (min 1, max 20) */ limit?: number;
   /** Filter by stores */ stores?: ("sensory" | "episodic" | "semantic" | "procedural" | "prospective")[];
   /** Filter by tags */ tags?: string[];
-  /** Channel or peer scope. A memory saved with a channel is returned only when the same channel is passed; memories without one are always included */ channel?: string;
+  /** Channel or peer scope. A channel such as coder:general also returns memories saved to its parts, coder or general; a group or numeric-peer channel such as slack:123 returns only its own. Memories saved without a channel are returned with no channel or a bare channel such as general, and left out for any channel with a colon */ channel?: string;
   /** Session key for transcript-aware recall */ sessionKey?: string;
   /** Agent identifier for scoped KB visibility and source-role ranking */ agentId?: string;
   /** Project name or ID, spelled the same way each time. Memories of other projects are left out */ projectId?: string;

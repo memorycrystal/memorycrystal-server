@@ -1,5 +1,5 @@
 import { applyProvenanceToMemory } from "../recallProvenance";
-import { buildRecallHttpBody, shapeAssetContextForHttp, shapeRecallMemoryForHttp } from "./response";
+import { addChannelLessNotice, buildRecallHttpBody, shapeAssetContextForHttp, shapeRecallMemoryForHttp } from "./response";
 import { selectBookkeepingIds } from "./scope";
 import { sourceRoleCounts } from "./sourceRole";
 import type { ParallelRecall, RecallEngineSuccess, RecallPendingCredit, RecallRuntime } from "./types";
@@ -82,8 +82,7 @@ export async function finalizeRecall(state: RecallRuntime, parallel: ParallelRec
     });
   }
 
-  return {
-    status: 200,
-    body: buildRecallHttpBody(state, memories, shapedAssetContexts, filteredMessageMatches, shapedMemories.length),
-  };
+  const body = buildRecallHttpBody(state, memories, shapedAssetContexts, filteredMessageMatches, shapedMemories.length);
+  await addChannelLessNotice(state, body);
+  return { status: 200, body };
 }

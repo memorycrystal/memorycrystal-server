@@ -2,7 +2,7 @@
 // part of the Memory Crystal API with the internal token in its place. Everything else, above all the database's admin port, stays private.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, request } from "node:http";
-import { INTERNAL_PORTS } from "./config.mjs";
+import { INTERNAL_PORTS, normalizeOrigin } from "./config.mjs";
 import { renderPage } from "./page.mjs";
 
 const MB = 1024 * 1024;
@@ -58,7 +58,7 @@ const sha256 = (value) => createHash("sha256").update(value).digest();
  * `state` is `{ ready, token }`, filled in by the supervisor once every service runs. The gateway listens before that, so the
  * platform sees 503 instead of a refused connection while the first start prepares the database.
  */
-export function createGateway({ apiKey, state, publicDomain = null, ports = INTERNAL_PORTS, idleMs = UPSTREAM_IDLE_MS, maxBodyBytes = MAX_BODY_BYTES }) {
+export function createGateway({ apiKey, state, publicDomain = null, allowedOrigins = [], ports = INTERNAL_PORTS, idleMs = UPSTREAM_IDLE_MS, maxBodyBytes = MAX_BODY_BYTES }) {
   // A host that gives out a public domain serves it over HTTPS only. A server on your own machine may not.
   const fixed = publicDomain ? { ...PRIVATE, "strict-transport-security": "max-age=31536000" } : PRIVATE;
   const expected = sha256(apiKey);
@@ -67,13 +67,24 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     return match !== null && timingSafeEqual(sha256(match[1]), expected); // equal length and constant time
   };
 
+  // A web page that names this server cannot use the owner's key against it (DNS rebinding, MCP transport rules). MCP clients
+  // send no Origin. A browser may come from the public domain, from this machine at the gateway's own port, or from a listed origin.
+  const origins = new Set([...allowedOrigins, ...(publicDomain ? [`https://${publicDomain.toLowerCase()}`] : [])]);
+  const originAllowed = (origin, localPort) => {
+    const normalized = normalizeOrigin(origin);
+    return normalized !== null && (origins.has(normalized) ||
+      ["localhost", "127.0.0.1", "[::1]"].some((host) => normalized === `http://${host}:${localPort}`));
+  };
+
   const server = createServer((req, res) => {
+    // Set below for a browser on an allowed origin, so that it may read the MCP answer.
+    let cors = {};
     const send = (status, body, headers = {}) => {
       if (res.headersSent) return res.destroy();
       const text = typeof body === "string" ? body : JSON.stringify(body);
       // An unread request body is not worth receiving: answer and close.
       const close = req.complete || req.method === "GET" || req.method === "HEAD" ? {} : { connection: "close" };
-      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...fixed, ...close, ...headers });
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...fixed, ...cors, ...close, ...headers });
       res.end(req.method === "HEAD" ? undefined : text);
     };
     // Most clients read the answer only after they sent everything, so closing early looks like a broken connection to them.
@@ -108,6 +119,20 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
     }
     // Apps look here for a sign-in page. "Not found" tells them that this server has none and only takes a key.
     if (path.startsWith("/.well-known/")) return send(404, { error: "Not found" });
+    if (req.headers.origin !== undefined && routeFor(path) === "bridge") {
+      if (!originAllowed(req.headers.origin, req.socket.localPort)) {
+        return send(403, { jsonrpc: "2.0", error: { code: -32000, message: "This Origin may not use the MCP address. The server owner can add it to MEMORY_CRYSTAL_ALLOWED_ORIGINS." }, id: null });
+      }
+      cors = { "access-control-allow-origin": req.headers.origin, "access-control-expose-headers": "mcp-session-id, mcp-protocol-version", vary: "Origin" };
+      // A browser asks first, without the key, whether it may send the key and a JSON body.
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          ...fixed, ...cors, "access-control-allow-methods": "POST", "access-control-max-age": "600",
+          "access-control-allow-headers": "authorization, content-type, accept, mcp-protocol-version, mcp-session-id, last-event-id",
+        });
+        return res.end();
+      }
+    }
     if (!authorized(req.headers.authorization)) return send(401, { error: "Missing or wrong key. Send the header Authorization: Bearer <MEMORY_CRYSTAL_API_KEY>." }, { "www-authenticate": "Bearer" });
     const target = routeFor(path);
     if (!target) return send(404, { error: "Not found" });
@@ -135,7 +160,7 @@ export function createGateway({ apiKey, state, publicDomain = null, ports = INTE
         console.error(`[gateway] ${req.method} ${path} answered 500: ${answer.headers["x-memory-crystal-failure"] ?? "no reason given"}`);
         return send(500, { error: "The memory service had an unexpected error. The server log has the details." });
       }
-      res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))), ...fixed });
+      res.writeHead(answer.statusCode, { ...Object.fromEntries(Object.entries(answer.headers).filter(([name]) => !DROPPED_FROM_RESPONSE.has(name))), ...fixed, ...cors });
       answer.on("error", () => res.destroy());
       answer.pipe(res);
     });

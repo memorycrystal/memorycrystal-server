@@ -1,6 +1,6 @@
-import { agentStampKey } from "./agentStamp";
+import { agentStampKey, normalizeAgentStamp } from "./agentStamp";
 import { statesDistinctFact } from "./distinctFacts";
-import { getMemoryProjectId } from "./recallEngine/sourceRole";
+import { getMemoryProjectId, normalizeProjectId } from "./recallEngine/sourceRole";
 import { MAX_TAGS } from "./writeInput";
 
 /**
@@ -11,9 +11,70 @@ export function inSameProject(memory: { metadata?: string }, other: { metadata?:
   return getMemoryProjectId(memory) === getMemoryProjectId(other);
 }
 
-/** The tags of two memories together. */
+/** The tags of two memories together, each once whatever its case, spelled as it was first seen. */
 export function unionTags(tags: string[] | undefined, others: string[] | undefined): string[] {
-  return [...new Set([...(tags ?? []), ...(others ?? [])].map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+  const byKey = new Map<string, string>();
+  for (const tag of [...(tags ?? []), ...(others ?? [])].map((tag) => tag.trim()).filter(Boolean)) {
+    if (!byKey.has(tag.toLowerCase())) byKey.set(tag.toLowerCase(), tag);
+  }
+  return [...byKey.values()];
+}
+
+function parsedObject(value: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Metadata keys that the stamp key and the project check compare in a normalised form. A value counts as held when both
+ * normalise to the same label; a value that does not normalise (a project named "finance") must be held as it is.
+ */
+const NORMALISED_KEYS: Record<string, (value: unknown) => string | undefined> = {
+  agentId: (value) => normalizeAgentStamp(value)?.toLowerCase(),
+  projectId: normalizeProjectId,
+};
+
+/** JSON with the keys of every object sorted, so that key order does not count as a difference. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) =>
+      `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+const own = (object: object, key: string) => Object.prototype.hasOwnProperty.call(object, key);
+
+function holdsValue(held: Record<string, unknown>, key: string, value: unknown): boolean {
+  if (!own(held, key)) return false;
+  const normalise = own(NORMALISED_KEYS, key) ? NORMALISED_KEYS[key] : undefined;
+  const label = normalise?.(value);
+  if (label && normalise!(held[key]) === label) return true;
+  return stableJson(held[key]) === stableJson(value);
+}
+
+/**
+ * True when `memory` already holds every action trigger and every metadata value of `incoming`, so that taking `memory` in
+ * its place loses neither. Metadata that is not a JSON object must be equal as text.
+ */
+export function holdsDetailsOf(
+  memory: { actionTriggers?: string[]; metadata?: string },
+  incoming: { actionTriggers?: string[]; metadata?: string },
+): boolean {
+  const triggers = new Set((memory.actionTriggers ?? []).map((trigger) => trigger.trim()));
+  if ((incoming.actionTriggers ?? []).some((trigger) => trigger.trim() && !triggers.has(trigger.trim()))) return false;
+  const metadata = incoming.metadata?.trim();
+  if (!metadata) return true;
+  const existing = memory.metadata?.trim() ?? "";
+  if (metadata === existing) return true;
+  const wanted = parsedObject(metadata);
+  const held = parsedObject(existing);
+  return Boolean(wanted && held) && Object.entries(wanted!).every(([key, value]) => holdsValue(held!, key, value));
 }
 
 /**
@@ -36,6 +97,8 @@ export async function findSameStampExactDuplicate(
     metadata?: string;
     /** The new memory's tags. A row that would hold more than MAX_TAGS with them is passed over: both rows stay. */
     tags?: string[];
+    /** The new memory's action triggers and metadata as the caller gave them. A row that lacks any of them is passed over. */
+    details?: { actionTriggers?: string[]; metadata?: string };
   },
 ) {
   const matches = ctx.db
@@ -53,6 +116,7 @@ export async function findSameStampExactDuplicate(
       agentStampKey(doc.metadata) === args.stampKey &&
       (args.metadata === undefined || inSameProject(doc, { metadata: args.metadata })) &&
       (args.tags === undefined || unionTags(doc.tags, args.tags).length <= Math.max(MAX_TAGS, doc.tags?.length ?? 0)) &&
+      (args.details === undefined || holdsDetailsOf(doc, args.details)) &&
       !statesDistinctFact({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
     ) return doc;
   }

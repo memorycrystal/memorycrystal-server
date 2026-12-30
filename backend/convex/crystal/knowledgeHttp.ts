@@ -136,7 +136,10 @@ export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request
         name: body.name,
         description: typeof body.description === "string" ? body.description : undefined,
         agentIds: Array.isArray(body.agentIds) ? body.agentIds.filter((value: unknown) => typeof value === "string") : undefined,
-        scope: typeof body.scope === "string" ? body.scope : undefined,
+        // `channel` is the name the MCP tools use for the same thing, as when listing.
+        scope: typeof body.scope === "string" && body.scope.trim()
+          ? body.scope
+          : typeof body.channel === "string" ? body.channel : undefined,
         sourceType: typeof body.sourceType === "string" ? body.sourceType : undefined,
         sourceRole: typeof body.sourceRole === "string" ? body.sourceRole : undefined,
         peerScopePolicy: body.peerScopePolicy === "strict" || body.peerScopePolicy === "permissive"

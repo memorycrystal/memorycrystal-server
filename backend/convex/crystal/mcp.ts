@@ -48,6 +48,7 @@ import {
   resolveKnowledgeBaseAgentId,
   MANAGEMENT_CHANNEL_SENTINEL,
 } from "./knowledgeBases";
+import { checkpointVisibleInChannel } from "./channelVisibility";
 import {
   collectRecentVisibleMessages,
   lexicalMessageScore,
@@ -77,6 +78,7 @@ import { localRecallTuning } from "./localEmbeddings";
 import {
   getMemoryEffectiveText,
   isCompactRecallEnabled,
+  isRawContentTombstone,
   resolveRecallContent,
 } from "./memoryText";
 import { currentHealthBuild } from "./buildInfo";
@@ -102,7 +104,7 @@ import {
 } from "./recallEngine/memoryPolicy";
 import { normalizeMcpRecallBody } from "./recallEngine/normalize";
 import { runRecallEngine } from "./recallEngine/run";
-import { shapeAssetContextForHttp, shapeMemoryForAgentRead } from "./recallEngine/response";
+import { MESSAGES_CHANNEL_HINT, shapeAssetContextForHttp, shapeMemoryForAgentRead } from "./recallEngine/response";
 import { dispatchCreditMutation } from "./recallEngine/budgets";
 import { getMemoryProjectId, normalizeProjectId, parseJsonObject } from "./recallEngine/sourceRole";
 import { analyzeQuery, hasConflictingIdentifier, scoreQueryMatch, scoringText } from "./recallEngine/queryAnalysis";
@@ -379,6 +381,10 @@ const RELATED_EXISTING_SEARCH_CHARS = 1000;
 const RELATED_EXISTING_SCORING_CHARS = 2000;
 const RELATED_EXISTING_MAX_TERMS = 12;
 
+/** A title without case, punctuation or spacing differences, for "is this the same subject". */
+const titleKey = (title: unknown): string =>
+  typeof title === "string" ? (title.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ") : "";
+
 export const findRelatedExistingForWrite = internalQuery({
   args: {
     userId: v.string(),
@@ -422,7 +428,8 @@ export const findRelatedExistingForWrite = internalQuery({
       }),
     ]);
     const seen = new Set<string>();
-    const ranked: Array<{ memoryId: string; title: string; createdAt: number; lexicalScore: number }> = [];
+    const ranked: Array<{ memoryId: string; title: string; createdAt: number; lexicalScore: number; sameTitle: boolean }> = [];
+    const writeTitleKey = titleKey(args.title);
     for (const doc of [...titleHits, ...contentHits, ...recallTextHits]) {
       const memoryId = String(doc._id);
       if (seen.has(memoryId)) continue;
@@ -456,8 +463,10 @@ export const findRelatedExistingForWrite = internalQuery({
         rawContentWipedAt: doc.rawContentWipedAt,
       });
       const lexicalScore = scoreQueryMatch(analyzed, scored.title, scored.fullText, scored.tags).lexicalScore;
+      // A memory under the same title is about the same subject, whatever its words: it is always worth naming.
+      const sameTitle = writeTitleKey !== "" && titleKey(scoredTitle) === writeTitleKey;
       // A short update of an old fact shares few words with it: "The office door code is now 7731".
-      if (lexicalScore < RECALL_V2_CALIBRATION.strongLexicalMinimum && !readsAsUpdateOf(
+      if (!sameTitle && lexicalScore < RECALL_V2_CALIBRATION.strongLexicalMinimum && !readsAsUpdateOf(
         { title: args.title, text: args.content.slice(0, RELATED_EXISTING_SEARCH_CHARS) },
         { title: scoredTitle, text: scoredContent.slice(0, RELATED_EXISTING_SEARCH_CHARS) },
       )) continue;
@@ -466,12 +475,13 @@ export const findRelatedExistingForWrite = internalQuery({
         title: typeof doc.title === "string" ? doc.title : "",
         createdAt: typeof doc.createdAt === "number" ? doc.createdAt : 0,
         lexicalScore,
+        sameTitle,
       });
     }
-    ranked.sort((a, b) => b.lexicalScore - a.lexicalScore || b.createdAt - a.createdAt);
+    ranked.sort((a, b) => Number(b.sameTitle) - Number(a.sameTitle) || b.lexicalScore - a.lexicalScore || b.createdAt - a.createdAt);
     return ranked.slice(0, RELATED_EXISTING_LIMIT).map(({ memoryId, title, createdAt }) => ({
       memoryId,
-      title,
+      title: redactSecrets(title),
       createdAt,
     }));
   },
@@ -1553,6 +1563,8 @@ export const captureMemory = internalMutation({
       stampKey: agentStampKey(args.metadata),
       metadata: args.metadata ?? "",
       tags: args.tags,
+      // A repeat that brings a trigger or a metadata value the row lacks is kept as its own row: merging would drop it.
+      details: { actionTriggers: args.actionTriggers, metadata: args.metadata },
     });
 
     if (duplicate) {
@@ -1875,8 +1887,9 @@ export const getGuardrailMemories = internalQuery({
     userId: v.string(),
     limit: v.optional(v.number()),
     channel: v.optional(v.string()),
+    agentId: v.optional(v.string()),
   },
-  handler: async (ctx, { userId, limit, channel }) => {
+  handler: async (ctx, { userId, limit, channel, agentId }) => {
     const max = Math.min(Math.max(limit ?? 5, 1), 20);
     const [lessons, rules] = await Promise.all([
       ctx.db
@@ -1905,6 +1918,7 @@ export const getGuardrailMemories = internalQuery({
       >,
       knowledgeBasesById,
       channel,
+      agentId,
     )
       .sort((a, b) => b.strength - a.strength)
       .slice(0, max);
@@ -1952,13 +1966,14 @@ export const listRecentCheckpoints = internalQuery({
     const max = Math.min(Math.max(limit, 1), 100);
     const normalizedChannel = normalizeChannel(channel);
     const normalizedSessionKey = normalizeChannel(sessionKey);
+    // Read past the limit: the newest checkpoints may belong to other channels and be filtered out below.
     const classified = await ctx.db
       .query("crystalCheckpoints")
       .withIndex("by_user_kind_created", (q) =>
         q.eq("userId", userId).eq("kind", "memory_checkpoint").gte("createdAt", 0)
       )
       .order("desc")
-      .take(max);
+      .take(Math.min(max * 20, 250));
     const legacy = await ctx.db
       .query("crystalCheckpoints")
       .withIndex("by_user", (q) => q.eq("userId", userId).gte("createdAt", 0))
@@ -1979,7 +1994,7 @@ export const listRecentCheckpoints = internalQuery({
     return Array.from(byId.values())
       .filter(
         (checkpoint: any) =>
-          (!normalizedChannel || checkpoint.channel === normalizedChannel) &&
+          checkpointVisibleInChannel(checkpoint.channel, normalizedChannel) &&
           (!normalizedSessionKey ||
             checkpoint.sessionKey === normalizedSessionKey),
       )
@@ -2472,8 +2487,7 @@ function buildMcpRecallPorts(
         throw new Error("asset_search_failed");
       }
     },
-    queryKnowledgeBase: (args) =>
-      ctx.runAction(internal.crystal.knowledgeBases.queryKnowledgeBaseInternal, args as any),
+    queryKnowledgeBase: (args) => ctx.runAction(internal.crystal.knowledgeBases.queryKnowledgeBaseInternal, args as any),
     searchMessages: (args) =>
       searchMessageMatches(ctx, userId, args.query, args.limit, args.channel, args.sessionKey, args.sinceMs, undefined, true, {
         unscopedVisibility: "classified", textAllowed: args.textAllowed,
@@ -2487,6 +2501,7 @@ function buildMcpRecallPorts(
     bookkeep: (memoryIds) => {
       void scheduleMutationOrFallback(ctx, internal.crystal.recallPath.bumpAccessCounts, { memoryIds });
     },
+    sampleChannelLessMemories: () => ctx.runQuery(internal.crystal.mcp.sampleChannelLessMemories, { userId }),
     resolveReach: (args) => resolveTieredVectorReachPolicy(args),
   };
 }
@@ -2923,6 +2938,7 @@ export const mcpSearchMessages = mcpHttpAction(async (ctx, request) => {
       fromMs: sinceMs ?? null,
       toMs: beforeMs ?? null,
     },
+    ...(isUnscopedSearch && offset === 0 && messages.length === 0 ? { channelHint: MESSAGES_CHANNEL_HINT } : {}),
   };
 
   if (laneOutcome.bm25SkippedForBudget) {
@@ -3016,6 +3032,7 @@ export const mcpRecentMessages = mcpHttpAction(async (ctx, request) => {
     order,
     messages: shapeMessagesForHttp(messages, includeEmbeddings),
     turns: shapeTurnsForHttp(turns, includeEmbeddings),
+    ...(isUnscopedRecent && messages.length === 0 ? { channelHint: MESSAGES_CHANNEL_HINT } : {}),
   });
 });
 
@@ -3104,7 +3121,81 @@ export const mcpDescribeSession = mcpHttpAction(async (ctx, request) => {
 /** Text that an agent reads back, without secrets. Other values stay as they are. */
 const maskedText = <T,>(value: T): T | string => (typeof value === "string" ? redactSecrets(value) : value);
 
-function shapeCheckpointForHttp(checkpoint: any) {
+/** Snapshot entries read per checkpoint, and checkpoints per summary query: at most 48 memory reads in one transaction. */
+const CHECKPOINT_SUMMARY_ENTRIES = 12;
+const CHECKPOINT_SUMMARY_BATCH = 4;
+
+/**
+ * The summary of each checkpoint as the caller may see it: the store and current title (or text) of the first three
+ * snapshotted memories that are visible to the request's channel and agent now. The stored summary was built from every
+ * snapshotted memory at the time, which can include another channel's or a restricted knowledge base's titles, and a
+ * snapshot keeps a title that its memory has since dropped. A memory that is gone or archived is left out.
+ */
+export const visibleCheckpointSummaries = internalQuery({
+  args: {
+    userId: v.string(),
+    checkpoints: v.array(v.object({ checkpointId: v.string(), memoryIds: v.array(v.string()) })),
+    channel: v.optional(v.string()),
+    agentId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const summaries: Record<string, string> = {};
+    for (const { checkpointId, memoryIds } of args.checkpoints.slice(0, CHECKPOINT_SUMMARY_BATCH)) {
+      const lines: string[] = [];
+      for (const memoryIdText of memoryIds.slice(0, CHECKPOINT_SUMMARY_ENTRIES)) {
+        if (lines.length === 3) break;
+        const memoryId = ctx.db.normalizeId("crystalMemories", memoryIdText);
+        const memory: any = memoryId && await ctx.db.get(memoryId);
+        if (!memory || memory.userId !== args.userId || memory.archived) continue;
+        const knowledgeBasesById = await loadKnowledgeBasesById(ctx, [memory]);
+        if (filterVisibleMemories([memory], knowledgeBasesById, args.channel, args.agentId).length === 0) continue;
+        const text = typeof memory.title === "string" && memory.title.trim() ? memory.title : getMemoryEffectiveText(memory);
+        if (text) lines.push(`${memory.store}: ${text.slice(0, 100)}`);
+      }
+      summaries[checkpointId] = lines.join("\n");
+    }
+    return summaries;
+  },
+});
+
+/** Visible summaries for the listed checkpoints, a few checkpoints per query so that no read grows with the list. */
+async function listVisibleCheckpointSummaries(
+  ctx: ActionCtx,
+  args: { userId: string; checkpoints: any[]; channel?: string; agentId?: string },
+): Promise<Record<string, string>> {
+  const requests = args.checkpoints.map((checkpoint) => ({
+    checkpointId: String(checkpoint._id),
+    memoryIds: (Array.isArray(checkpoint.memorySnapshot) ? checkpoint.memorySnapshot : [])
+      .slice(0, CHECKPOINT_SUMMARY_ENTRIES)
+      .map((entry: any) => String(entry?.memoryId ?? "")),
+  }));
+  const summaries: Record<string, string> = {};
+  for (let index = 0; index < requests.length; index += CHECKPOINT_SUMMARY_BATCH) {
+    Object.assign(summaries, await ctx.runQuery(internal.crystal.mcp.visibleCheckpointSummaries, {
+      userId: args.userId,
+      checkpoints: requests.slice(index, index + CHECKPOINT_SUMMARY_BATCH),
+      channel: args.channel,
+      agentId: args.agentId,
+    }));
+  }
+  return summaries;
+}
+
+/** Store, category and tags of up to 50 active memories saved without a channel. Knowledge-base chunks do not count. */
+export const sampleChannelLessMemories = internalQuery({
+  args: { userId: v.string() },
+  handler: async (ctx, { userId }) => {
+    const rows = await ctx.db
+      .query("crystalMemories")
+      .withIndex("by_user_channel_archived_last_accessed", (q) =>
+        q.eq("userId", userId).eq("channel", undefined).eq("archived", false))
+      .take(50);
+    return rows.filter((memory) => !memory.knowledgeBaseId)
+      .map(({ store, category, tags }) => ({ store, category, tags }));
+  },
+});
+
+function shapeCheckpointForHttp(checkpoint: any, visibleSummary?: string) {
   const memoryCount = typeof checkpoint.memoryCount === "number"
     ? checkpoint.memoryCount
     : Array.isArray(checkpoint.memorySnapshot)
@@ -3121,7 +3212,7 @@ function shapeCheckpointForHttp(checkpoint: any) {
     sessionKey: checkpoint.sessionKey,
     // Built from snapshotted memory titles/content (checkpoints.ts), so it is
     // memory-derived text and gets the same redaction as memory reads.
-    semanticSummary: maskedText(checkpoint.semanticSummary),
+    semanticSummary: maskedText(visibleSummary ?? ""),
     tags: (checkpoint.tags ?? []).map(maskedText),
     memoryCount,
     kind: checkpoint.kind ?? "memory_checkpoint",
@@ -3165,8 +3256,15 @@ export const mcpCheckpoint = mcpHttpAction(async (ctx, request) => {
       },
     );
 
+    const listed = (checkpoints as any).checkpoints as any[];
+    const summaries = await listVisibleCheckpointSummaries(ctx, {
+      userId: auth.userId,
+      checkpoints: listed,
+      channel,
+      agentId: typeof body?.agentId === "string" && body.agentId.trim() ? body.agentId.trim() : undefined,
+    });
     return json({
-      checkpoints: (checkpoints as any).checkpoints.map(shapeCheckpointForHttp),
+      checkpoints: listed.map((checkpoint) => shapeCheckpointForHttp(checkpoint, summaries[String(checkpoint._id)])),
       allowance: (checkpoints as any).allowance,
       retainedCount: (checkpoints as any).retainedCount,
       snapshotCap: (checkpoints as any).snapshotCap,
@@ -3348,11 +3446,18 @@ export const mcpGetMemory = mcpHttpAction(async (ctx, request) => {
     memoryIds: [String(memory._id)],
   });
 
+  const readContent = resolveRecallContent(memory, isCompactRecallEnabled());
+  const stored = typeof memory.content === "string" ? memory.content : "";
+  const storedSurvives = Boolean(stored.trim()) && !isRawContentTombstone(stored) && !memory.rawContentWipedAt;
+  const content = storedSurvives && readContent === stored.trim() ? stored : readContent;
   return json({
     memory: shapeMemoryForAgentRead({
       id: memory._id,
       title: memory.title,
-      content: resolveRecallContent(memory, isCompactRecallEnabled()),
+      // The stored text keeps its outer whitespace, so that /api/mcp/edit-if-unchanged accepts what was just read.
+      content,
+      // A memory read as its summary or recall text also shows the stored text, the value edit-if-unchanged compares.
+      ...(storedSurvives && content !== stored ? { storedContent: stored } : {}),
       metadata: memory.metadata,
       store: memory.store,
       category: memory.category,
@@ -3759,6 +3864,7 @@ const wakeHandler = mcpHttpAction(async (ctx, request) => {
     {
       userId: auth.userId,
       limit: 1,
+      channel,
     },
   );
   const stats = await ctx.runQuery(internal.crystal.mcp.getMemoryStoreStats, {
@@ -3829,6 +3935,7 @@ const wakeHandler = mcpHttpAction(async (ctx, request) => {
       userId: auth.userId,
       limit: 5,
       channel,
+      agentId,
     },
   )) as any[];
   const recentConversationLines = formatRecentConversation(recentMessages);
@@ -3870,6 +3977,8 @@ const wakeHandler = mcpHttpAction(async (ctx, request) => {
     .runQuery(internal.crystal.mcp.getCoreMemories, {
       userId: auth.userId,
       cap: CORE_MEMORY_CAP,
+      channel,
+      agentId,
     })
     .catch(() => []);
   const coreMemories = (Array.isArray(coreRaw) ? coreRaw : []) as Array<{
@@ -3960,7 +4069,7 @@ const wakeHandler = mcpHttpAction(async (ctx, request) => {
 });
 
 export const getCoreMemories = internalQuery({
-  args: { userId: v.string(), cap: v.optional(v.number()) },
+  args: { userId: v.string(), cap: v.optional(v.number()), channel: v.optional(v.string()), agentId: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const cap = Math.min(Math.max(1, args.cap ?? CORE_MEMORY_CAP), CORE_MEMORY_CAP);
     const memories = await ctx.db
@@ -3969,7 +4078,9 @@ export const getCoreMemories = internalQuery({
         q.eq("userId", args.userId).eq("coreTier", true).eq("archived", false),
       )
       .collect();
-    return memories
+    // The same channel and agent rule as goals, decisions and guardrails: a private channel's core set stays in it.
+    const knowledgeBasesById = await loadKnowledgeBasesById(ctx, memories as Array<{ knowledgeBaseId?: string }>);
+    return filterVisibleMemories(memories, knowledgeBasesById, args.channel, args.agentId)
       .sort((a, b) => b.strength - a.strength)
       .slice(0, cap)
       .map((memory) => ({

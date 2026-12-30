@@ -92,6 +92,11 @@ export type LocalRecallTuning = Readonly<{
   joinThousands?: true;
   /** An update that ranks at most this far below the memory it updates is placed above it. */
   updateGapLimit?: number;
+  /**
+   * Of two memories that say the same thing except that one negates it ("may borrow", "may not borrow"), the one that
+   * matches the question's polarity is placed directly above the other when it ranks at most updateGapLimit below it.
+   */
+  matchQueryPolarity?: true;
   /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
   strongVectorAlone?: number;
   /** The most memories an unfiltered recall returns when no result is strong: `few`, or `some` when the best one scores `someFrom`. */
@@ -136,6 +141,7 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   allTermsRelevance: 0.45,
   joinThousands: true,
   updateGapLimit: 0.25,
+  matchQueryPolarity: true,
   weakResultLimit: { few: 3, some: 5, someFrom: 0.5 },
   sentenceParts: true,
 };

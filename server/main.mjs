@@ -173,7 +173,7 @@ try {
   const config = readConfig();
   const state = { ready: false, token: null };
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => stop(0, signal));
-  server = createGateway({ apiKey: config.apiKey, state, publicDomain: config.publicDomain });
+  server = createGateway({ apiKey: config.apiKey, state, publicDomain: config.publicDomain, allowedOrigins: config.allowedOrigins });
   server.once("error", (error) => stop(1, `the gateway failed: ${error.message}`));
   server.listen(config.port, () => log(`Listening on port ${config.port}`));
   starting = start(config, state);

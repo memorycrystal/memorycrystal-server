@@ -4,8 +4,8 @@ import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
-import { ambiguousNameMessage, MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
-import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ambiguousNameMessage, channelHintOf, MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
 import { toTextResult } from "./result.js";
@@ -328,6 +328,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       }), "message", "messages");
       return toTextResult({
         messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+        ...channelHintOf(raw),
       });
     }
   );
@@ -350,6 +351,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
         // Without it a caller cannot tell a full answer from the first page.
         ...(raw.pagination ? { pagination: raw.pagination } : {}),
+        ...channelHintOf(raw),
       });
     }
   );
@@ -471,11 +473,11 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       description: MCP_TOOLS.crystal_checkpoint.description,
       inputSchema: MCP_TOOLS.crystal_checkpoint.input,
     },
-    async ({ mode, label, description, memoryIds, sessionId, sessionKey, semanticSummary, tags, limit, createdBy, channel }) => {
+    async ({ mode, label, description, memoryIds, sessionId, sessionKey, semanticSummary, tags, limit, createdBy, channel, agentId }) => {
       const result = await callMemoryCrystalApi({
         path: "/api/mcp/checkpoint",
         apiKey,
-        body: { mode, label, description, channel, sessionKey, memoryIds, sessionId, semanticSummary, tags, limit, createdBy },
+        body: { mode, label, description, channel, agentId, sessionKey, memoryIds, sessionId, semanticSummary, tags, limit, createdBy },
       });
       return toTextResult(result);
     }
@@ -598,7 +600,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         body: {
           name,
           description,
-          scope,
+          scope: scope ?? channel,
           sourceType,
           sourceRole,
           agentIds: agentIds ?? (agentId ? [agentId] : undefined),
@@ -845,6 +847,18 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     }
   });
 
+  // The SDK announces tools.listChanged as soon as a tool is registered. Here each request gets its own server and /mcp has
+  // no stream to send that notification on, so the tool list cannot change while a client uses it: do not promise it.
+  // The SDK types getCapabilities as private; it is what the initialize answer reads, and capabilities cannot be removed.
+  const lowLevel = server.server as unknown as { getCapabilities(): ServerCapabilities };
+  const capabilities = lowLevel.getCapabilities.bind(lowLevel);
+  lowLevel.getCapabilities = () => {
+    const { tools, ...rest } = capabilities();
+    if (!tools) return rest;
+    const { listChanged: _neverSent, ...toolCapabilities } = tools;
+    return { ...rest, tools: toolCapabilities };
+  };
+
   return server;
 }
 
@@ -923,7 +937,21 @@ function malformedCall(body: unknown): { id: unknown; message: string } | null {
   return null;
 }
 
+/** The media type of a header such as Content-Type or one entry of Accept, lower case and without parameters. */
+function mediaType(value: unknown): string {
+  return String(value ?? "").split(";", 1)[0].trim().toLowerCase();
+}
+
 async function handleMcpRequest(req: Request, res: express.Response) {
+  // Only JSON is read. Anything else would reach the SDK without a body and fail there as a server fault.
+  if (mediaType(req.headers["content-type"]) !== "application/json") {
+    res.status(415).json({ jsonrpc: "2.0", error: { code: -32000, message: "Unsupported Media Type: send Content-Type: application/json." }, id: null });
+    return;
+  }
+  if (req.body === undefined) {
+    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The request body is empty." }, id: null });
+    return;
+  }
   if (Array.isArray(req.body) && req.body.length === 0) {
     res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: "The batch is empty." }, id: null });
     return;
@@ -1006,6 +1034,17 @@ function loggedMethod(method: unknown): string {
   return typeof method === "string" && known.test(method) ? method : "(unknown method)";
 }
 
+/** The media types an MCP client may name. Everything else in Accept, quoted parameters included, is the client's own text. */
+const LOGGED_ACCEPT_TYPES = ["application/json", "text/event-stream", "application/*", "text/*", "*/*"];
+
+/** The known media types a client accepts, for the log, and "other" when it named anything else. */
+function loggedAccept(accept: string): string {
+  const named = accept.split(",").map(mediaType).filter(Boolean);
+  const known = LOGGED_ACCEPT_TYPES.filter((type) => named.includes(type));
+  const other = named.some((type) => !LOGGED_ACCEPT_TYPES.includes(type)) ? ["other"] : [];
+  return [...known, ...other].join(",") || "(none)";
+}
+
 // MCP client compatibility middleware:
 // 1. Patch Accept header — SDK returns 406 unless both application/json and
 //    text/event-stream are present. Some clients (e.g. Codex) send narrower values.
@@ -1027,7 +1066,7 @@ app.use("/mcp", (req, res, next) => {
 
   res.on("finish", () => {
     console.log(
-      `[mcp] ${req.method} ${mcpMethod} accept=${originalAccept || "(none)"} ` +
+      `[mcp] ${req.method} ${mcpMethod} accept=${loggedAccept(originalAccept)} ` +
         `auth=${hasAuth} status=${res.statusCode} content-type=${res.getHeader("content-type") || "-"}`
     );
   });

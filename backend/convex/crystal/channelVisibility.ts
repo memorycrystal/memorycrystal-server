@@ -101,3 +101,12 @@ export const isNonKnowledgeBaseMemoryVisibleInChannel = (
 
   return normalizedMemoryChannel === normalizedChannel;
 };
+
+/**
+ * A checkpoint listed for `channel`: one saved in exactly that channel, or with no channel at all an unscoped request sees
+ * only checkpoints saved without one. Like memories, a private channel's checkpoints never reach an unscoped list.
+ */
+export const checkpointVisibleInChannel = (checkpointChannel?: string, channel?: string) => {
+  const normalizedChannel = normalizeScope(channel);
+  return normalizedChannel ? normalizeScope(checkpointChannel) === normalizedChannel : !normalizeScope(checkpointChannel);
+};

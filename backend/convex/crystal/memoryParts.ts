@@ -7,8 +7,8 @@
  * rows. memoryPartEmbedder.ts makes the vectors; this module stays small because recall loads it.
  *
  * With embeddinggemma a shorter memory of several sentences gets a vector for each of them too. One vector mixes the
- * sentences, so a question about one of them can rank a memory on a neighbouring topic first. On the two 80-memory sets
- * the right memory came first in 0.95 instead of 0.93 and in 0.94 instead of 0.92 of the questions.
+ * sentences, so a question about one of them can rank a memory on a neighbouring topic first. On a running server the
+ * right memory came first in 0.95 instead of 0.93 of the questions of one 80-memory set, and in 0.92 as before of a second.
  */
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "../_generated/server";

@@ -8,6 +8,7 @@ import {
   RECALL_ASSET_CONTENT_MAX,
   trimRecallMessage,
   trimRecallMessages,
+  channelHintOf,
 } from "./contract/toolContract.js";
 
 // Excerpts are cut by code point, like recall content, so a cut never leaves half of a surrogate pair.
@@ -91,5 +92,6 @@ export function trimRecallResponse(raw: any, contentMax = RECALL_MEMORY_CONTENT_
     ...(raw.warnings !== undefined ? { warnings: raw.warnings } : {}),
     ...(raw.diagnostics?.coverage ? { diagnostics: { coverage: trimCoverage(raw.diagnostics.coverage) } } : {}),
     ...(raw.counts !== undefined ? { counts: raw.counts } : {}),
+    ...channelHintOf(raw),
   };
 }

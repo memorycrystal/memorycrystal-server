@@ -34,9 +34,9 @@ import {
   buildStrengthDelta,
 } from "./dashboardTotals";
 import { sha256Hex } from "./crypto";
-import { getMemoryEffectiveText } from "./memoryText";
-import { statesDistinctFact } from "./distinctFacts";
-import { inSameProject } from "./exactDuplicate";
+import { getMemoryEffectiveText, isRawContentTombstone } from "./memoryText";
+import { indentShape, statesDistinctFact } from "./distinctFacts";
+import { holdsDetailsOf, inSameProject, unionTags } from "./exactDuplicate";
 import { MAX_TAGS } from "./writeInput";
 
 const DEFAULT_THRESHOLD = 0.95;
@@ -81,7 +81,27 @@ export type NearDupCandidate = {
   otherProject?: boolean;
   /** The caller saved the new memory under another store or category: filters for it would no longer find the text. */
   otherKind?: boolean;
+  /** The new memory has an action trigger or a metadata value this one lacks: the merge would drop it. */
+  otherDetails?: boolean;
 };
+
+/** True when merging `incoming` into `canonical` would drop an action trigger or metadata value. */
+function losesDetails(canonical: { actionTriggers?: string[]; metadata?: string }, incoming: {
+  actionTriggers?: string[];
+  metadata?: string;
+}): boolean {
+  return !holdsDetailsOf(canonical, incoming);
+}
+
+/**
+ * The indentation of the stored content, which the exact hash also keeps. The effective text drops the first line's indent
+ * (it is trimmed) or is a summary, so it cannot tell an indented block from prose.
+ */
+function contentIndentShape(memory: { content?: string; rawContentWipedAt?: number }): string {
+  const content = memory.content ?? "";
+  if (!content.trim() || isRawContentTombstone(content) || memory.rawContentWipedAt) return "";
+  return indentShape(content);
+}
 
 // Pure decision function (unit-tested): pick the canonical an incoming memory
 // should merge into, or null. Same exact channel scope only, active non-KB
@@ -101,7 +121,7 @@ export function pickNearDuplicate(
     if (!candidate) continue;
     if (candidate.userId !== args.userId) continue;
     if (candidate.archived || candidate.isKbChunk || candidate.distinctFact) continue;
-    if (candidate.otherProject || candidate.otherKind) continue;
+    if (candidate.otherProject || candidate.otherKind || candidate.otherDetails) continue;
     if ((candidate.channel ?? null) !== (args.channel ?? null)) continue;
     if ((candidate.stampKey ?? null) !== (args.stampKey ?? null)) continue;
     if (!best || candidate.createdAt < best.createdAt) {
@@ -155,7 +175,9 @@ export const getNearDupCandidates = internalQuery({
         // Extraction names kinds by guesswork; a person or an agent chose them.
         otherKind: Boolean(incoming) && !incoming!.extractionRunId &&
           (memory.store !== incoming!.store || memory.category !== incoming!.category),
-        distinctFact: !incomingFact || statesDistinctFact(incomingFact, { title: memory.title, text: effectiveText }),
+        distinctFact: !incomingFact || statesDistinctFact(incomingFact, { title: memory.title, text: effectiveText }) ||
+          contentIndentShape(incoming!) !== contentIndentShape(memory),
+        otherDetails: Boolean(incoming) && losesDetails(memory, incoming!),
       });
     }
     return candidates;
@@ -207,6 +229,9 @@ export const mergeNearDuplicateMemory = internalMutation({
     if (canonical.archived || duplicate.archived) {
       return { merged: false, reason: "stale_row" };
     }
+    // The duplicate's trigger rows are deleted below, and its metadata is archived with it.
+    if (losesDetails(canonical, duplicate)) return { merged: false, reason: "other_details" };
+    if (contentIndentShape(canonical) !== contentIndentShape(duplicate)) return { merged: false, reason: "distinct_fact" };
     if (
       await sha256Hex(getMemoryEffectiveText(duplicate)) !==
       args.expectedDuplicateEffectiveTextHash
@@ -230,10 +255,10 @@ export const mergeNearDuplicateMemory = internalMutation({
     }
 
     const now = Date.now();
-    const mergedTags = new Set<string>(canonical.tags);
-    for (const tag of duplicate.tags) mergedTags.add(tag);
+    // Each tag once whatever its case, spelled as the canonical has it (exactDuplicate.ts unionTags).
+    const mergedTags = unionTags(canonical.tags, duplicate.tags);
     // A memory without one of its tags is lost to that tag's filter, so keep both instead of cutting the list.
-    if (mergedTags.size > MAX_TAGS) return { merged: false, reason: "too_many_tags" };
+    if (mergedTags.length > MAX_TAGS) return { merged: false, reason: "too_many_tags" };
     const mergedSourceIds = Array.from(
       new Set(
         [...(canonical.sourceMessageIds ?? []), ...(duplicate.sourceMessageIds ?? [])].map(String),
@@ -242,7 +267,7 @@ export const mergeNearDuplicateMemory = internalMutation({
 
     const nextStrength = Math.max(canonical.strength, duplicate.strength);
     await patchMemoryAndSyncCleanupProjection(ctx, canonical, {
-      tags: [...mergedTags],
+      tags: mergedTags,
       strength: nextStrength,
       confidence: Math.max(canonical.confidence ?? 0, duplicate.confidence ?? 0),
       lastAccessedAt: now,
