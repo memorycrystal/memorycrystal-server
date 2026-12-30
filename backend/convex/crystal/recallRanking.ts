@@ -2,7 +2,7 @@ const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
 import { replacesInRecall, newVersionByTitle } from "./factUpdates";
-import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
+import { analyzeQuery, scoreQueryMatch, STOPWORDS } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
 import { getMemoryProjectKey } from "./recallEngine/sourceRole";
 import { joinThousands, scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
@@ -1396,27 +1396,76 @@ function codesIn(text: string): Set<string> {
   return new Set((codeTokens(text).match(CODE_TOKEN) ?? []).filter((token) => /\p{N}/u.test(token)));
 }
 
-function textWithoutCodes(candidate: RecallRankingCandidate): string {
-  return codeTokens(candidate.topicText ?? candidate.content).replace(CODE_TOKEN, (token) => (/\p{N}/u.test(token) ? "#" : token));
+type Token = { key: string; code: boolean; name: boolean };
+
+const UNMARKED: Readonly<Record<string, string>> = { ø: "o", ł: "l", đ: "d", ħ: "h", ı: "i", ß: "ss", æ: "ae", œ: "oe", þ: "th" };
+
+function folded(word: string): string {
+  return word.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[øłđħıßæœþ]/g, (letter) => UNMARKED[letter]);
+}
+
+function tokensOf(text: string): Token[] {
+  return (joinThousands(text.normalize("NFKC")).match(new RegExp(`${CODE_TOKEN.source}|[^\\s\\p{L}\\p{N}]`, "gu")) ?? [])
+    .map((token) => /\p{N}/u.test(token)
+      ? { key: token.toLowerCase(), code: true, name: /^\p{Lu}/u.test(token) }
+      : { key: folded(token), code: false, name: /^\p{Lu}/u.test(token) });
+}
+
+function nearTwins(left: Token[], right: Token[]): boolean {
+  if (left.length !== right.length) return false;
+  let other = 0;
+  for (const [index, token] of left.entries()) {
+    if (token.key === right[index].key || token.code && right[index].code || token.name && right[index].name) continue;
+    if (ORDER_WORDS.has(token.key) && ORDER_WORDS.has(right[index].key)) continue;
+    if (token.code || right[index].code || !/\p{L}/u.test(token.key) || !/\p{L}/u.test(right[index].key) || ++other > 1) return false;
+  }
+  return true;
+}
+
+const ORDER_WORDS = new Set(["before", "after", "with", "without", "above", "below", "first", "last"]);
+
+function inName(words: readonly string[], index: number, isName: (word: string) => boolean): boolean {
+  const name = (word: string | undefined) => word !== undefined && isName(word) && !STOPWORDS.has(folded(word));
+  return name(words[index]) || isName(words[index]) && (name(words[index - 1]) || name(words[index + 1]));
+}
+
+function askedNames(query: string): string[] {
+  return query.normalize("NFKC").split(/[.?!;:\n]+/).flatMap((clause) => {
+    const words = clause.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const capital = (word: string) => /^\p{Lu}/u.test(word) && !/\p{N}/u.test(word);
+    return words.flatMap((word, index) => index > 0 && inName(words, index, capital) ? [folded(word)] : []);
+  });
 }
 
 function preferAskedCodes<T extends RecallRankingCandidate>(scored: V2Scored<T>[], query: string, gapLimit: number): void {
-  const asked = [...codesIn(query)];
-  if (asked.length === 0) return;
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
-    .map((candidate) => ({
-      candidate,
-      codes: codesIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`),
-      words: textWithoutCodes(candidate),
-    }));
+    .map((candidate) => {
+      const all = tokensOf(`${candidate.title} ${candidate.topicText ?? candidate.content}`);
+      return {
+        candidate,
+        codes: new Set([...codesIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`), ...all.map((token) => token.key)]),
+        names: all.filter((token) => token.name && !token.code).map((token) => token.key),
+        pairs: new Set(all.flatMap((token, index) => token.name && all[index + 1]?.name ? [`${token.key} ${all[index + 1].key}`] : [])),
+        tokens: tokensOf(candidate.topicText ?? candidate.content),
+      };
+    });
+  const queryWords = tokensOf(query).filter((token) => !token.code).map((token) => token.key);
+  const candidateNames = new Set(best.flatMap((entry) => entry.names));
+  const namePairs = new Set(best.flatMap((entry) => [...entry.pairs]));
+  const named = queryWords.filter((word, index) => !STOPWORDS.has(word)
+    ? candidateNames.has(word)
+    : namePairs.has(`${word} ${queryWords[index + 1]}`) || namePairs.has(`${queryWords[index - 1]} ${word}`));
+  const order = queryWords.filter((word) => ORDER_WORDS.has(word));
+  const asked = [...new Set([...codesIn(query), ...askedNames(query), ...order, ...named])];
+  if (asked.length === 0) return;
   const onlyIn = (one: (typeof best)[number], other: (typeof best)[number]) =>
     asked.some((code) => one.codes.has(code) && !other.codes.has(code));
   for (const exact of best) {
     for (const other of best) {
       const gap = other.candidate.rankScore - exact.candidate.rankScore;
-      if (other === exact || gap < 0 || gap > gapLimit || other.words !== exact.words) continue;
+      if (other === exact || gap < 0 || gap > gapLimit || !nearTwins(other.tokens, exact.tokens)) continue;
       if (!onlyIn(exact, other) || onlyIn(other, exact)) continue;
       exact.candidate.rankScore = other.candidate.rankScore + 0.001;
       exact.candidate.scoreValue = mapRecallRankScoreToClientScore(exact.candidate.rankScore);
@@ -1433,12 +1482,17 @@ const NEGATION_WORDS = new Set([
 /** Articles: "not the" says nothing about which rule the question asks for. */
 const ARTICLES = new Set(["the", "a", "an", "de", "het", "een", "der", "die", "das", "le", "la", "les", "el", "los", "las", "il", "lo"]);
 
+const HELPER_VERBS = new Set(["do", "does", "did"]);
+
 /** The words of a text with "can't", "cannot" and "don't" spelled out, and whether any of them negates it. */
 function polarityOf(text: string): { negated: boolean; words: string[] } {
   const words = text.normalize("NFKC").toLowerCase().replace(/[’`]/g, "'")
     .replace(/\b(?:can't|cannot)\b/g, "can not").replace(/\bwon't\b/g, "will not").replace(/\bshan't\b/g, "shall not")
     .replace(/n't\b/g, " not").match(/[\p{L}\p{N}#]+/gu) ?? [];
-  return { negated: words.some((word) => NEGATION_WORDS.has(word)), words };
+  return {
+    negated: words.some((word) => NEGATION_WORDS.has(word)),
+    words: words.filter((word) => !HELPER_VERBS.has(word)).map((word) => (word.length > 3 ? word.replace(/(?:ed|s)$/, "") : word)),
+  };
 }
 
 /**
@@ -1452,7 +1506,7 @@ function polarityOf(text: string): { negated: boolean; words: string[] } {
 function queryPolarityFor(query: string, ruleWords: Set<string>): boolean | undefined {
   let best = 0;
   let polarity: boolean | undefined;
-  for (const clause of query.split(/[.?!;\n]+/)) {
+  for (const clause of joinThousands(query.normalize("NFKC")).replace(/\d+(?:[.:,]\d+)*/g, "#").split(/[.?!;\n]+/)) {
     const words = polarityOf(clause).words;
     const shared = new Set(words.filter((word) => ruleWords.has(word))).size;
     if (shared === 0 || shared < best) continue;

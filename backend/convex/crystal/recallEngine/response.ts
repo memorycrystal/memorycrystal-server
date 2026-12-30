@@ -200,19 +200,20 @@ export function recallFiltersApplied(state: RecallRuntime): string[] {
  */
 function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any[], filtersApplied: string[]) {
   const localTuning = localRecallTuning();
-  const diagnose = (rows: any[]) => buildCoverageDiagnostics(rows, messageMatches, {
+  const diagnose = (rows: any[], skipAskedName = false) => buildCoverageDiagnostics(rows, messageMatches, {
     recallIntent: state.request.recallIntent,
     requestedLimit: state.request.limit,
     query: state.request.query,
     localTuning,
     codeEvidence: ranked,
+    skipAskedName,
   });
   const coverage = diagnose(ranked);
   const limits = localTuning?.weakResultLimit;
   const mode = state.request.mode;
   const filtered = filtersApplied.some((name) => name !== "channel" && name !== "sessionKey") ||
     (mode !== "general" && Object.prototype.hasOwnProperty.call(RECALL_MODE_PRESETS, mode));
-  if (!limits || coverage.quality !== "weak" || filtered) return { memories: ranked, coverage };
+  if (!limits || coverage.quality !== "weak" || filtered || diagnose(ranked, true).quality === "strong") return { memories: ranked, coverage };
   const best = Math.max(0, ...ranked.filter((memory) => !memory.knowledgeBaseId).map((memory) => memory.score ?? 0));
   const limit = best >= limits.someFrom ? limits.some : limits.few;
   let own = 0;
@@ -238,14 +239,14 @@ export const CHANNEL_LESS_NOTICE =
  */
 export async function addChannelLessNotice(state: RecallRuntime, body: Record<string, any>): Promise<void> {
   const coverage = body.diagnostics?.coverage;
-  const { channel, hasKnowledgeBaseScope, agentPool, scopeToSession } = state.request;
+  const { channel, hasKnowledgeBaseScope, scopeToSession } = state.request;
   if (!channel?.includes(":") || !coverage || coverage.quality === "strong") return;
-  if (hasKnowledgeBaseScope || scopeToSession || (agentPool && agentPool !== "account")) return;
+  if (hasKnowledgeBaseScope || scopeToSession || state.agentLayer) return;
   const project = requestProjectIdentity(state.request);
   if (project.projectId || project.repoSlug) return;
   if (isRecallMemoryVisible(undefined, channel, { allowlist: recallRequestAllowlist() })) return;
   const sample = await state.ports.sampleChannelLessMemories?.().catch(() => []) ?? [];
-  if (sample.some((memory) => passesStoreCategoryTagFilters(memory, state.request))) coverage.note = [coverage.note, CHANNEL_LESS_NOTICE].filter(Boolean).join(" ");
+  if (sample.some((memory) => passesStoreCategoryTagFilters(memory, state.request))) coverage.note = [coverage.note?.replace(/([^.!?\s])\s*$/, "$1."), CHANNEL_LESS_NOTICE].filter(Boolean).join(" ");
 }
 
 export function buildRecallHttpBody(

@@ -8,21 +8,25 @@
  */
 import { STOPWORDS } from "./recallEngine/queryAnalysis";
 
-const CHANGE = /\b(?:(?:has |have |was |were |is |are |been )?(?:changed|moved|switched|replaced|renamed|updated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended|cancell?ed|discontinued|stopped|ended|dropped|rebranded)|became|becomes|replac(?:es|ing)|no more|after the (?:rebrand|move|merger|switch|migration)|no longer|not anymore|any ?more|instead of|as of|from now on|now|new|taken over|took over|takes over)\b/i;
+const CHANGE = /\b(?:(?:has |have |was |were |is |are |been )?(?:changed|moved|switched|replaced|renamed|updated|upgraded|downgraded|migrated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended|cancell?ed|discontinued|stopped|ended|dropped|rebranded)|became|becomes|replac(?:es|ing)|no more|after the (?:rebrand|move|merger|switch|migration)|no longer|not anymore|any ?more|instead of|as of|from now on|now|new|taken over|took over|takes over|hand(?:ed|s) over to|hand(?:ed|s) (?:over )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:over )?to|pass(?:ed|es) (?:on )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:on )?to|succeed(?:ed|s) (?!(?:in|at|with|on|by|for|to|after)\b)\p{L}+|jetzt|nicht mehr|stattdessen|ab sofort|nu|niet meer|voortaan|in plaats van|maintenant|désormais|dorénavant|au lieu de|ahora|ya no|en lugar de|en vez de|adesso|non (?:[\p{L}'’]+ ){0,2}più|invece)(?![\p{L}\p{N}_])/iu;
 
 /** Words that say that something changed, or when. They are not the subject. */
 const NOT_SUBJECT = new Set([
   "new", "now", "change", "changed", "moved", "move", "switched", "replaced", "renamed", "updated", "update", "rescheduled",
   "postponed", "relocated", "raised", "lowered", "increased", "reduced", "extended", "longer", "instead", "anymore",
   "current", "latest", "old", "previous", "note", "info", "details", "became", "becomes", "replaces", "replacing", "cancelled",
-  "canceled", "discontinued", "stopped", "ended", "dropped", "more",
+  "canceled", "discontinued", "stopped", "ended", "dropped", "more", "upgraded", "downgraded", "migrated", "jetzt", "stattdessen",
+  "sofort", "nu", "voortaan", "maintenant", "désormais", "dorénavant", "ahora", "adesso", "invece",
 ]);
+
+const NEGATED_CHANGE = /\b(?:not|never|\p{L}+n['’]t)\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:changed|moved|switched|replaced|renamed|updated|upgraded|downgraded|migrated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended)\b/iu;
 
 /** A proposal, a rejected idea or an open question changes nothing yet: the older memory still holds. */
 const PROPOSAL = /\b(?:propos(?:al|als|ed|es|ing)|suggest(?:ion|ed|s|ing)|idea|draft|considering|undecided|rejected|declined|turned down|voted (?:down|against)|(?:not|nothing|never)(?: \w+){0,2} (?:decided|approved|agreed|confirmed|final)|(?:thinking|thought) (?:of|about)|(?:look|looked|looking) (?:at|into|for)|plan(?:s|ning)? to)\b/i;
 
 /** These words leave open only the change that they stand next to. */
-const MAYBE = /\b(?:maybe|perhaps|possibly|might|may|could|would|should|if)\b/i;
+const MAYBE = /\b(?:maybe|perhaps|possibly|might|could|would|should|if)\b/i;
+const MAY = /\b(?:may|MAY)\b|(?:^|[:;])\W*May\s+\p{Ll}+\b(?!\s*:)/u;
 const MAYBE_CHANGE = /\b(?:chang(?:e|ing)|mov(?:e|ing)|switch(?:ing)?|replac(?:e|ing)|renam(?:e|ing))\b/i;
 
 /** The share of the shorter title's words, or of the older text's words, that the newer memory must also have. */
@@ -47,16 +51,26 @@ function subjectWords(text: string): Set<string> {
 const MAX_UPDATE_CHARS = 500;
 
 /** The parts of the memory that say that something changed: its title, or single sentences. */
-function changeStatements({ title, text }: DatedText): Set<string> {
+function changeSentences({ title, text }: DatedText): string[] {
   const sentences = text.length > MAX_UPDATE_CHARS ? [] : text.split(/(?<=[.!?;])\s+|\n+/);
-  return subjectWords([title, ...sentences].filter((part) => CHANGE.test(part)).join("\n"));
+  return [title, ...sentences].filter((part) => CHANGE.test(part) && !/\?\s*$/.test(part) && !NEGATED_CHANGE.test(part));
+}
+
+function changeStatements(memory: DatedText): Set<string> {
+  return subjectWords(changeSentences(memory).join("\n"));
+}
+
+function asksOrDeniesChange(memory: DatedText): boolean {
+  const sentences = memory.text.split(/(?<=[.!?;])\s+|\n+/).filter((sentence) => sentence.trim() !== "");
+  return sentences.length > 0 && (sentences.every((sentence) => /\?\s*$/.test(sentence)) ||
+    sentences.some((sentence) => NEGATED_CHANGE.test(sentence)) && changeSentences(memory).length === 0);
 }
 
 /** True when the memory only considers, proposes or rejects a change. */
 function isOnlyProposal({ title, text }: DatedText): boolean {
   if (text.length > MAX_UPDATE_CHARS) return false;
   return PROPOSAL.test(`${title}\n${text}`) ||
-    [title, ...text.split(/(?<=[.!?;])\s+|\n+/)].some((part) => MAYBE.test(part) && (CHANGE.test(part) || MAYBE_CHANGE.test(part)));
+    [title, ...text.split(/(?<=[.!?;])\s+|\n+/)].some((part) => (MAYBE.test(part) || MAY.test(part)) && (CHANGE.test(part) || MAYBE_CHANGE.test(part)));
 }
 
 /** "Room A" and "Room B", "Kiosk 1" and "Kiosk 2", "Q3" and "Q4": a letter or small number that tells two things apart. */
@@ -81,7 +95,7 @@ function nameSiblings(a: DatedText, b: DatedText): boolean {
 }
 
 /** Words that take a value away, or put another one in its place. */
-const LEAVES_VALUE = /\b(?:from|no|not|never|longer|without|left|leaves|quit|until|was|were|used to|previous(?:ly)?|former(?:ly)?|old|chang(?:ed|es)|replac\w*|switch\w*|moved|instead|rather than|cancell?ed|stopped|ended|dropped|discontinued)\b|n['’]t\b|->|→/i;
+const LEAVES_VALUE = /\b(?:from|no|not|cannot|never|longer|without|left|leaves|quit|until|was|were|used to|previous(?:ly)?|former(?:ly)?|old|chang(?:ed|es)|replac\w*|switch\w*|moved|instead|rather than|cancell?ed|stopped|ended|dropped|discontinued|hand(?:ed|s) over to|hand(?:ed|s) (?:over )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:over )?to|pass(?:ed|es) (?:on )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:on )?to|succeed(?:ed|s) (?!(?:in|at|with|on|by|for|to|after)\b)\p{L}+)\b|n['’]t\b|->|→|(?<!\p{L})(?:nicht mehr|niet meer|ya no|non (?:[\p{L}'’]+ ){0,2}più|stattdessen|in plaats van|au lieu de|en lugar de|en vez de|invece)(?!\p{L})/iu;
 
 const digitsOf = (words: Iterable<string>) => [...words].filter((word) => /\d/.test(word));
 
@@ -135,10 +149,24 @@ function namesOldValueOf(newer: DatedText, older: DatedText): boolean {
   }));
 }
 
+const plainSentence = (text: string) => !/[?\n<>≤≥]|[.!;]\s+\S|\b(?:not|never|no|none|nor|neither|without|cannot)\b|\p{L}n['’]t\b/iu.test(text.normalize("NFKC").trim());
+
+const sameTitle = (a: DatedText, b: DatedText) => [...subjectWords(a.title)].join(" ") === [...subjectWords(b.title)].join(" ");
+
+const UPGRADE_FROM = /^(.+?) (?:runs on|is on|uses|needs|requires) ((?:[^\s\d]+ ){0,2}[^\s\d]+) (\d+(?:[.,]\d+)*)\.?$/iu;
+const UPGRADE_TO = /^(.+?) (?:was|has been|is now|is) (?:upgraded|downgraded|updated|moved|migrated) to ((?:[^\s\d]+ ){0,2}[^\s\d]+) (\d+(?:[.,]\d+)*)(?: ([^.]+))?\.?$/iu;
+
+function upgradedUnderTitle(newer: DatedText, older: DatedText): boolean {
+  const from = UPGRADE_FROM.exec(older.text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0]);
+  const to = UPGRADE_TO.exec(newer.text.normalize("NFKC").trim());
+  return sameTitle(newer, older) && plainSentence(newer.text) && from !== null && to !== null && (to[4] === undefined || isTail(valueParts(to[4]))) &&
+    from[1].toLowerCase() === to[1].toLowerCase() && from[2].toLowerCase() === to[2].toLowerCase() && from[3] !== to[3];
+}
+
 /** True when `newer` reads as an update of `older`. The caller has checked that it is the newer one. */
 export function readsAsUpdateOf(newer: DatedText, older: DatedText): boolean {
   if (sameWordsReordered(newer.text, older.text) || isOnlyProposal(newer) || nameSiblings(newer, older)) return false;
-  if (namesOldValueOf(newer, older)) return true;
+  if (namesOldValueOf(newer, older) || upgradedUnderTitle(newer, older)) return true;
   const changed = changeStatements(newer);
   if (changed.size === 0 || keepsOldValue(newer, older)) return false;
   const newerTitle = subjectWords(newer.title);
@@ -170,24 +198,42 @@ const VALUE_VERB = /^(?:is|are|was|were|costs?|equals)$/;
 /** "From February the rent is ...", "As of May 2026, the rent is ...": when the value starts. */
 const STARTS_WITH_DATE = /^\s*(?:from|since|as of|starting|beginning|effective|now|currently|today)\b/i;
 const DATE_WORDS = 5;
+const TAIL = /^(?:since|from|as|after|starting|beginning|effective|following|because|due|until)$/;
+const TIME_TAIL = /^(?:from|as|until|starting|beginning|effective)$/;
+const MONTH = /^(?:january|february|march|april|may|june|july|august|september|october|november|december)$/;
+const TIME_WORD = /^(?:\d{4}|\d{1,2}[.:]\d{2}|now|today|tomorrow|tonight|immediately|next|this|coming|then|on|onwards?|of|the|start|beginning|end|mid|early|late|week|month|year|quarter|spring|summer|autumn|fall|winter|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december)$/;
+const isTime = (words: readonly string[]) => words.every((word, index) => TIME_WORD.test(word) ||
+  /^\d{1,2}(?:st|nd|rd|th)?$/.test(word) && (MONTH.test(words[index - 1] ?? "") || MONTH.test(words[index + 1] ?? "")));
+const TAIL_WORDS = 6;
+const isTail = (words: readonly string[]) => words.length <= TAIL_WORDS && TAIL.test(words[0] ?? "") && (!TIME_TAIL.test(words[0]) || isTime(words.slice(1)));
+const valueParts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]/gu) ?? [];
+const PLAIN_VERB = /^(?:needs|requires|uses|holds|takes)$/;
 
 /**
  * True when both texts are one sentence with another number: "The rent for the depot is 4200 euros" and "... is 5100 euros".
  * A number in front of the verb is part of the subject ("Berth 4 is ..."), and so is a date in the title.
  */
 function restatesWithOtherNumber(newer: DatedText, older: DatedText): boolean {
-  if (nameSiblings(newer, older) || nameDifferentSubjects(newer, older) || isOnlyProposal(newer)) return false;
+  if (nameSiblings(newer, older) || nameDifferentSubjects(newer, older) || isOnlyProposal(newer) || asksOrDeniesChange(newer)) return false;
   const titles = [newer, older].map(({ title }) => [...subjectWords(title)].filter((word) => VALUE_WORD.test(word)));
   if (titles[0].length > 0 && titles[1].length > 0 && titles[0].join(" ") !== titles[1].join(" ")) return false;
-  const parts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]/gu) ?? [];
-  const said = parts(newer.text);
-  const right = parts(older.text);
+  const said = valueParts(newer.text);
+  const right = valueParts(older.text);
   const extra = said.length - right.length;
-  const left = extra > 0 && extra <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text) ? said.slice(extra) : said;
-  const verb = right.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
-  if (verb < 1 || left.length !== right.length || subjectWords(right.slice(0, verb).join(" ")).size === 0) return false;
-  const changed = right.flatMap((part, index) => part === left[index] ? [] : [index]);
-  return changed.length > 0 && changed.every((index) => index > verb && /\d/.test(left[index]) && /\d/.test(right[index]));
+  const datePrefix = extra > 0 && extra <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text);
+  const named = right.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
+  const before = (verb: number) => verb >= 1 && subjectWords(right.slice(0, verb).join(" ")).size > 0;
+  const changedIn = (left: string[]) => left.length === right.length ? right.flatMap((part, index) => part === left[index] ? [] : [index]) : [];
+  const r29 = changedIn(datePrefix ? said.slice(extra) : said);
+  if (before(named) && r29.length > 0 && r29.every((index) => index > named && /\d/.test(said[index + (datePrefix ? extra : 0)]) && /\d/.test(right[index]))) return true;
+  if (!plainSentence(newer.text) || !plainSentence(older.text)) return false;
+  const left = datePrefix && isTime(said.slice(1, extra)) ? said.slice(extra) : extra > 0 && isTail(said.slice(right.length)) ? said.slice(0, right.length) : said;
+  const verb = named >= 0 ? named : right.findIndex((part, index) => PLAIN_VERB.test(part) || part === "runs" && right[index + 1] === "on");
+  if (!before(verb) || right.slice(0, verb).some((part) => /^(?:that|which|who)$/.test(part))) return false;
+  const changed = changedIn(left);
+  const numbers = right.flatMap((part, index) => index > verb && /\d/.test(part) ? [index] : []);
+  const plain = /^\d+(?:[.,:]\d+)*$/;
+  return changed.length === 1 && numbers.length === 1 && changed[0] === numbers[0] && plain.test(left[changed[0]]) && plain.test(right[changed[0]]);
 }
 
 /** True when `newer` can stand in for `older` in an answer: an update of it that is about the same subject. */
@@ -227,8 +273,29 @@ const ALREADY_SAID = /^(?:is|are|was|were|has|have|had|will|costs?|equals|:|=|i|
 /** "The router in Oslo", "the contract with Fennel": the word that ties a name to the subject. */
 const TIES_TO_SUBJECT = /^(?:in|at|on|for|of|with)$/;
 const ARTICLE = /^(?:the|our|my|your|their|his|her|a|an)$/;
+const PARTICLE = /^(?:van|von|der|den|de|da|di|del|della|du|des|la|le|ter|ten|bin|ibn|al|el|dos|das|do)$/;
 
 type Slot = { at: number; left: string[]; right: string[] };
+
+const OPPOSITE = new Map([["before", "after"], ["above", "below"], ["with", "without"], ["first", "last"]].flatMap(([a, b]) => [[a, b], [b, a]]));
+const NEGATED_FORM: Readonly<Record<string, string>> = { cannot: "can", "can't": "can", "won't": "will", "shan't": "shall" };
+const polarityWords = (words: string[]) => {
+  let negations = 0;
+  const rest = words.map((word) => word.toLowerCase().replace(/’/g, "'")).flatMap((word) => {
+    if (NEGATION.has(word) && word !== "cannot") return negations++, [];
+    const plain = NEGATED_FORM[word] ?? (word.endsWith("n't") ? word.slice(0, -3) : undefined);
+    if (plain !== undefined) negations++;
+    const base = plain ?? word;
+    return /^(?:do|does|did)$/.test(base) ? [] : [base];
+  });
+  return { negations, rest: rest.join(" ") };
+};
+const flips = ({ left, right }: Slot) => {
+  if (left.length === 1 && right.length === 1 && OPPOSITE.get(left[0].toLowerCase()) === right[0].toLowerCase()) return true;
+  const [a, b] = [polarityWords(left), polarityWords(right)];
+  return a.rest === b.rest && a.negations % 2 !== b.negations % 2;
+};
+const GIVEN = /^(?:gave|sent|lent|sold|paid|mailed|emailed|shipped|delivered|issued|awarded|showed|told|wrote|brought|offered)$/;
 
 /** Where two sentences differ, in order. `at` counts the shared words before the slot. */
 function differences(a: string[], b: string[]): { shared: string[]; slots: Slot[] } {
@@ -267,19 +334,34 @@ function describeDifferentSubjects(newer: DatedText, older: DatedText): boolean 
   const [a, b] = [newer, older].map(({ text }) =>
     text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0].match(/[\p{L}\p{N}]+(?:['’.,:@/_-]+[\p{L}\p{N}]+)*|[:=]/gu) ?? []);
   const { shared, slots } = differences(a, b);
+  const capitals = new Set([...a.slice(1), ...b.slice(1)].filter((word) => /^\p{Lu}/u.test(word)).map((word) => word.toLowerCase()));
   const names = (words: string[], pattern: RegExp) =>
     words.some((word) => pattern.test(word) && !VALUE_WORD.test(word.toLowerCase()) && !STOPWORDS.has(word.toLowerCase()));
+  if (slots.some(flips) && slots.some((slot) => !flips(slot) && names(slot.left, /\p{L}/u) && names(slot.right, /\p{L}/u))) return true;
   return slots.some((slot, index) => {
     if (!names(slot.left, /\p{L}/u) || !names(slot.right, /\p{L}/u)) return false;
     const before = shared.slice(0, slot.at);
     const tie = ARTICLE.test(before[before.length - 1] ?? "") ? before[before.length - 2] : before[before.length - 1];
+    let lead = before.length;
+    const particlesAfterName = (end: number) => {
+      let start = end;
+      while (start > 0 && PARTICLE.test(before[start - 1])) start--;
+      return start < end && capitals.has(before[start - 1] ?? "");
+    };
+    while (lead > 0 && !ARTICLE.test(before[lead - 1]) && (capitals.has(before[lead - 1]) || particlesAfterName(lead))) lead--;
+    const nameTie = ARTICLE.test(before[lead - 1] ?? "") ? before[lead - 2] : before[lead - 1];
+    const given = before.findIndex((word) => GIVEN.test(word));
+    const handedTo = nameTie === "to" && given >= 0 && !/^(?:is|are|was|were|be|been|being|gets?|got)$/.test(before[given - 1] ?? "");
+    if ((/^(?:for|of)$/.test(nameTie ?? "") || handedTo) && names(slot.left, /^\p{Lu}/u) && names(slot.right, /^\p{Lu}/u)) return true;
     // A date is not a second value: "Ana leads the team since May".
+    const rest = shared.slice(slot.at, slots[index + 1]?.at ?? shared.length);
+    const modifiesHead = rest.length > 1 && !capitals.has(rest[0]) &&
+      (!DIVIDES.test(rest[0]) || rest.slice(1).some((word) => /^(?:is|are|was|were|has|have|had|will)$/.test(word)));
     const values = slots.filter((other, position) => position !== index && other.left.length > 0 && other.right.length > 0 &&
-      !/^(?:since|from|until|starting)$/.test(shared[other.at - 1] ?? ""));
+      (modifiesHead || !/^(?:since|from|until|starting)$/.test(shared[other.at - 1] ?? "")));
     if (before.some((word) => ALREADY_SAID.test(word))) {
       return /^(?:for|of)$/.test(tie ?? "") && values.length > 0 && names(slot.left, /^\p{Lu}/u) && names(slot.right, /^\p{Lu}/u);
     }
-    const rest = shared.slice(slot.at, slots[index + 1]?.at ?? shared.length);
     if (!rest.some((word) => DIVIDES.test(word)) || /^(?:from|to|by)$/.test(tie ?? "")) return false;
     if (TIES_TO_SUBJECT.test(tie ?? "")) return true;
     return values.length > 0 && !(/^(?:is|are|was|were)$/.test(rest[0]) && ARTICLE.test(rest[1] ?? ""));

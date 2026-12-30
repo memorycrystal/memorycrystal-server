@@ -2456,7 +2456,7 @@ function buildMcpRecallPorts(
         agentId: args.agentId,
         channel: args.channel,
       }),
-    vectorSearch: (args) => fresh.ready().then(() =>
+    vectorSearch: (args) => fresh.ready().then((waiting) =>
       ctx.runAction(internal.crystal.semanticSearch.semanticSearch, {
         userId: args.userId,
         queryEmbedding: args.queryEmbedding,
@@ -2472,7 +2472,7 @@ function buildMcpRecallPorts(
         ...(args.agentLayer ? { agentLayer: args.agentLayer } : {}),
         ...(args.requestProjectId ? { requestProjectId: args.requestProjectId } : {}),
         ...(args.repoSlug ? { repoSlug: args.repoSlug } : {}),
-      })),
+      }).then((rows) => (waiting > 0 ? [...rows, { _filterDropReport: true, vectorsPending: waiting }] : rows))),
     searchAssets: async (args) => {
       try {
         const assetContexts = await ctx.runQuery(internal.crystal.assets.searchRecallableAssets, {

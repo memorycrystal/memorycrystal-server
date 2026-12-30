@@ -4,7 +4,7 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
+import { catalogueTerms, formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
 import { CODE_MODE_RESULT_SCHEMAS, MCP_TOOLS, toolInputSchema, type ToolRoute } from "../contract/toolContract.js";
 import { normalizeCode } from "./guest.js";
 import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeLimits, type CodeModeResult, type CodeModeRunner } from "./runner.js";
@@ -94,6 +94,36 @@ function offeredEntry(entry: CatalogueMethod, methodOf: ReadonlyMap<string, stri
 /** Words that ask for a method execute never offers. */
 const CHANGES_EXISTING = /\b(?:update|edit|correct|change|changing|modify|fix|rename|supersede|replace|forget|delete|remove|archive|empty|import)/i;
 const CLASSIC_ONLY_NOTE = "// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+const ROUTE_ASKS: Readonly<Record<string, { knowledgeBase: boolean; verbs: readonly string[] }>> = {
+  crystal_forget: { knowledgeBase: false, verbs: ["forget", "delete", "remove", "erase", "archive"] },
+  crystal_update: { knowledgeBase: false, verbs: ["update", "edit", "correct", "change", "modify", "fix", "rename"] },
+  crystal_supersede: { knowledgeBase: false, verbs: ["supersede", "replace"] },
+  crystal_empty_knowledge_base: { knowledgeBase: true, verbs: ["empty", "clear", "wipe", "delete", "remove", "erase"] },
+  crystal_delete_knowledge_base: { knowledgeBase: true, verbs: ["delete", "remove", "erase"] },
+  crystal_import_knowledge: { knowledgeBase: true, verbs: ["import"] },
+  crystal_set_knowledge_base_access: { knowledgeBase: true, verbs: ["share", "unshare", "grant", "revoke", "assign", "unassign", "set", "change", "give"] },
+};
+const OTHER_THINGS = /\b(?:checkpoints?|messages?|sessions?|conversations?|files?|assets?|collections?|snapshots?|chats?|channels?|projects?|tags?|goals?|triggers?)\b/i;
+const WHOLE_BASE = /^(?:delete|empty|clear|wipe|remove|erase) (?:(everything (?:in|from)|all of) )?(?:(?:my|the|our|this) )?(?:knowledge base|kb)[.!?]?$/;
+const verbStem = (word: string) => word.replace(/(?:ing|ed|es|s|e|d)$/, "");
+
+function routeNotes(leftOut: readonly string[], query: string): string {
+  const line = (tool: string) => `// ${tool} (classic tool mode only): ${MCP_TOOLS[tool].route.method} ${MCP_TOOLS[tool].route.path} does the same over REST with this server's key.\n`;
+  const named = leftOut.filter((tool) => new RegExp(`\\b${tool}\\b`).test(query));
+  if (named.length > 0) return named.map(line).join("");
+  const words = catalogueTerms(query);
+  const text = words.join(" ");
+  const knowledgeBase = /\b(?:knowledge|kb\d*)\b/.test(text);
+  if ((knowledgeBase && /\bmemor(?:y|ies)\b/.test(text)) || OTHER_THINGS.test(text)) return "";
+  const stems = words.map(verbStem);
+  const asks = (verb: string) => stems.some((stem) => stem === verbStem(verb) || (verbStem(verb).length >= 5 && stem.startsWith(verbStem(verb))));
+  const asked = leftOut.filter((tool) => ROUTE_ASKS[tool]?.knowledgeBase === knowledgeBase && ROUTE_ASKS[tool].verbs.some(asks));
+  if (knowledgeBase && /\b(?:agents?|access|permissions?)\b/.test(text)) return asked.length > 0 ? line("crystal_set_knowledge_base_access") : "";
+  const split = query.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  const whole = WHOLE_BASE.exec(split.trim().toLowerCase().replace(/\s+/g, " "));
+  const destructive = (tool: string) => tool === "crystal_empty_knowledge_base" || tool === "crystal_delete_knowledge_base";
+  return asked.filter((tool) => !destructive(tool) || whole !== null && (whole[1] === undefined || tool === "crystal_empty_knowledge_base")).map(line).join("");
+}
 
 // The execute host call in progress: its abort signal and the tool whose routes it may request.
 const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; tool: string }>();
@@ -211,6 +241,7 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
   const methods = catalogue.methods.filter((entry) =>
     Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool));
   const methodOf = new Map(methods.map((entry) => [entry.tool, entry.method]));
+  const leftOut = Object.keys(MCP_TOOLS).filter((tool) => !methodOf.has(tool) && !HYBRID_CLASSIC_TOOLS.includes(tool));
   const offered: ToolCatalogue = { ...catalogue, methods: methods.map((entry) => offeredEntry(entry, methodOf)) };
   const toolByMethod = new Map(offered.methods.map((entry) => [entry.method, entry.tool]));
   const results = new Map(offered.methods.map((entry) => [entry.tool, resultSchema(entry.signature)!]));
@@ -251,7 +282,8 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
       if (!parsed.success) return toolError(`Invalid search arguments: ${describeIssues(parsed.error)}`);
       const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
       // The note comes first: the methods below it only resemble what was asked for.
-      const note = result.mode === "keyword" && CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " ")) ? `${CLASSIC_ONLY_NOTE}\n` : "";
+      const routes = result.mode === "keyword" ? routeNotes(leftOut, parsed.data.query) : "";
+      const note = result.mode === "keyword" && (routes || CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " "))) ? `${CLASSIC_ONLY_NOTE}\n${routes}` : "";
       return { content: [{ type: "text", text: note + formatCatalogueSearch(result) }] };
     },
 

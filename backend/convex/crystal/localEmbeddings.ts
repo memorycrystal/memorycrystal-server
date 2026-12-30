@@ -99,6 +99,7 @@ export type LocalRecallTuning = Readonly<{
   matchQueryPolarity?: true;
   /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
   strongVectorAlone?: number;
+  askedRoleVectorBar?: number;
   /** The most memories an unfiltered recall returns when no result is strong: `few`, or `some` when the best one scores `someFrom`. */
   weakResultLimit?: { few: number; some: number; someFrom: number };
   /** A short memory of several sentences also gets a vector for each of them (memoryParts.ts). */
@@ -142,6 +143,7 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   joinThousands: true,
   updateGapLimit: 0.25,
   matchQueryPolarity: true,
+  askedRoleVectorBar: 0.86,
   weakResultLimit: { few: 3, some: 5, someFrom: 0.5 },
   sentenceParts: true,
 };

@@ -143,6 +143,9 @@ export async function initLocalMemoryCrystal(options = {}) {
       }, { signal }).catch((cause) => Promise.reject(signal?.aborted ? fail("ABORTED", "Local init was cancelled", cause) : fail("IDENTITY_FAILED", `Could not provision the local identity: ${cause.message}`, cause)));
       if (provisioned?.capacityPolicy !== "self_hosted_unmetered") throw fail("IDENTITY_FAILED", "The local identity was not provisioned as self-hosted");
       await verifyIdentity(instance.sitePort, identity, signal);
+      if (deploymentEnv.CRYSTAL_EMBEDDING_PROFILE) {
+        await callFunction(instance.port, adminKey, "crystal/embedRetry:takeUpWaitingEmbeddings", {}, { signal }).catch(() => {});
+      }
       if (deploy) {
         // An install from before vectors moved out has inline copies: the backend removes them while it serves requests.
         await callFunction(instance.port, adminKey, "crystal/memoryInlineStrip:stripInlineMemoryEmbeddingsInBackground", {}, { signal });

@@ -4,11 +4,12 @@
  * interrupted invocation cannot end the chain. The bound is per chain.
  */
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalQuery, type ActionCtx } from "../_generated/server";
+import { internalAction, internalMutation, internalQuery, type ActionCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { resolveLocalEmbeddingProfile } from "./localEmbeddings";
 import { metric } from "./metrics";
+import { classify } from "./vectorlessSweep";
 
 /**
  * Attempt 0 plus four retries: 10 minutes, 1 hour, 6 hours, 24 hours.
@@ -74,20 +75,44 @@ export const embeddingOwner = internalQuery({
 // Every recall reads these, and a save made a moment ago is among the newest.
 const RECENT_JOBS = 40;
 
-/** How many of this user's memories were just saved or changed and are still waiting for their first embedding. */
+const EMBED_JOB = /embedRetry(?:\.js)?:ensureEmbedded$/;
+
+/**
+ * How many of this user's memories wait for their first embedding (`first`), and how many active ones have no vector
+ * yet while a try is still to come (`waiting`).
+ */
 export const pendingFirstEmbeddings = internalQuery({
   args: { userId: v.string() },
-  handler: async (ctx, { userId }): Promise<number> => {
+  handler: async (ctx, { userId }): Promise<{ first: number; waiting: number }> => {
     const jobs = await ctx.db.system.query("_scheduled_functions").order("desc").take(RECENT_JOBS);
-    const memoryIds = new Set<Id<"crystalMemories">>();
+    const attempts = new Map<Id<"crystalMemories">, number>();
     for (const job of jobs) {
       if (job.state.kind !== "pending" && job.state.kind !== "inProgress") continue;
-      if (!/embedRetry(?:\.js)?:ensureEmbedded$/.test(job.name)) continue;
+      if (!EMBED_JOB.test(job.name)) continue;
       const args = job.args[0] as { memoryId: Id<"crystalMemories">; attempt: number };
-      if (args.attempt === 0) memoryIds.add(args.memoryId);
+      attempts.set(args.memoryId, Math.min(args.attempt, attempts.get(args.memoryId) ?? args.attempt));
     }
-    const owners = await Promise.all([...memoryIds].map(async (id) => (await ctx.db.get(id))?.userId));
-    return owners.filter((owner) => owner === userId).length;
+    const mine = (await Promise.all([...attempts].map(async ([id, attempt]) => {
+      const row = await ctx.db.get(id);
+      return row?.userId === userId ? { attempt, vectorless: (await classify(ctx, row)) === "vectorless" } : null;
+    }))).filter((entry) => entry !== null);
+    return { first: mine.filter(({ attempt }) => attempt === 0).length, waiting: mine.filter(({ vectorless }) => vectorless).length };
+  },
+});
+
+export const takeUpWaitingEmbeddings = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<number> => {
+    if (resolveLocalEmbeddingProfile()?.kind !== "ollama") return 0;
+    const now = Date.now();
+    let moved = 0;
+    for (const job of await ctx.db.system.query("_scheduled_functions").order("desc").take(RECENT_JOBS)) {
+      if (job.state.kind !== "pending" || job.scheduledTime <= now || !EMBED_JOB.test(job.name)) continue;
+      await ctx.scheduler.cancel(job._id);
+      await ctx.scheduler.runAfter(0, internal.crystal.embedRetry.ensureEmbedded, job.args[0]);
+      moved++;
+    }
+    return moved;
   },
 });
 
@@ -101,22 +126,22 @@ const FRESH_VECTOR_MAX = 5;
  * query is embedded an earlier save nearly always is too, and only its write is left to wait for. Hosted recall never
  * waits.
  */
-export async function awaitFreshVectors(ctx: Pick<ActionCtx, "runQuery">, userId: string): Promise<void> {
-  if (resolveLocalEmbeddingProfile()?.kind !== "ollama") return;
+export async function awaitFreshVectors(ctx: Pick<ActionCtx, "runQuery">, userId: string): Promise<number> {
+  if (resolveLocalEmbeddingProfile()?.kind !== "ollama") return 0;
   const deadline = Date.now() + FRESH_VECTOR_WAIT_MS;
   for (;;) {
-    const pending = await ctx.runQuery(internal.crystal.embedRetry.pendingFirstEmbeddings, { userId });
-    if (pending === 0 || pending > FRESH_VECTOR_MAX || Date.now() >= deadline) return;
+    const { first, waiting } = await ctx.runQuery(internal.crystal.embedRetry.pendingFirstEmbeddings, { userId });
+    if (first === 0 || first > FRESH_VECTOR_MAX || Date.now() >= deadline) return waiting;
     await new Promise((resolve) => setTimeout(resolve, FRESH_VECTOR_POLL_MS));
   }
 }
 
 /** Waits for fresh vectors beside the query's own embedding, which takes longer, so the wait seldom adds to a recall. */
 export function besideEmbedding<A extends unknown[], R>(ctx: Pick<ActionCtx, "runQuery">, userId: string, embed: (...args: A) => R) {
-  let waiting: Promise<void> = Promise.resolve();
+  let waiting: Promise<number> = Promise.resolve(0);
   return {
     embed: (...args: A): R => {
-      waiting = awaitFreshVectors(ctx, userId).catch(() => {});
+      waiting = awaitFreshVectors(ctx, userId).catch(() => 0);
       return embed(...args);
     },
     ready: () => waiting,

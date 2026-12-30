@@ -44,6 +44,7 @@ const STOP_WORDS = new Set([
 /** Lowercase words of `text`, split at non-alphanumerics and camelCase boundaries, without stop words. */
 export function catalogueTerms(text: string): string[] {
   return text
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)

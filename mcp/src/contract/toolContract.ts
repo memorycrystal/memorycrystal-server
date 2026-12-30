@@ -394,7 +394,7 @@ export const crystal_forget: ToolContract = {
   description: "Archive or permanently delete a memory. Use archive (permanent=false, the default) to take it out of recall; it stays readable by its ID, but no tool puts it back. Use permanent=true only when you are certain the memory should be irretrievably deleted.",
   route: { method: "POST", path: "/api/mcp/forget" },
   trimmer: "none",
-  annotations: { destructiveHint: true, readOnlyHint: false },
+  annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
   input: {
     memoryId: z.string().min(1).describe("The memory ID to archive"),
     permanent: z.boolean().optional().describe("Permanently delete instead of archiving"),
@@ -560,7 +560,7 @@ export const crystal_empty_knowledge_base: ToolContract = {
   description: "Delete every memory in an owned knowledge base while retaining its settings. Destructive: obtain explicit user approval first.",
   route: { method: "POST", path: "/api/knowledge-bases/:id/empty" },
   trimmer: "none",
-  annotations: { destructiveHint: true, readOnlyHint: false },
+  annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
@@ -573,7 +573,7 @@ export const crystal_delete_knowledge_base: ToolContract = {
   description: "Delete an owned knowledge base: it is deactivated and every memory in it is archived, so none of it is listed or searched any more. Destructive: obtain explicit user approval first. Use crystal_empty_knowledge_base to remove the memories but keep the knowledge base and its settings.",
   route: { method: "DELETE", path: "/api/knowledge-bases/:id" },
   trimmer: "none",
-  annotations: { destructiveHint: true, readOnlyHint: false },
+  annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
@@ -737,6 +737,7 @@ const recallResult = z.object({
   retrieval: z.record(z.string(), z.unknown()).optional(),
   warnings: z.unknown().optional(),
   channelHint: z.string().optional(),
+  diagnostics: z.object({ coverage: z.object({ quality: z.enum(["strong", "weak", "none"]), note: z.string().optional() }).optional() }).optional(),
 });
 const optionalString = z.string().optional();
 const optionalNumber = z.number().optional();

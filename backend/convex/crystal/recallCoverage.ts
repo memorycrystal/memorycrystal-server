@@ -92,10 +92,67 @@ function topLacksAskedCode(query: string, top: MemoryHit | undefined, memories: 
   return codesNamed(query).some((code) => prefixes.has(codePrefix(code)) && !inTop.has(code));
 }
 
+const ASKED_ROLE = /\bwho(?:'s|’s|\s+is|\s+are|\s+was|\s+were)\s+(?:the|our|my|their|your)\s+((?:[\p{Ll}-]+\s+){0,2}?[\p{Ll}-]+?)(?=\s+(?:of|for|at|in|on|to|with|behind|that|who)\b|\s*[?.!]|\s*$)/u;
+const GENERIC_ROLES = new Set(["person", "people", "one", "ones", "someone", "guy", "man", "woman", "individual"]);
+const SAME_ROLE = [
+  ["landlord", "landlady", "owner", "owns", "owned", "lessor", "lets", "letting"],
+  ["lawyer", "attorney", "solicitor", "counsel"],
+  ["accountant", "bookkeeper"],
+  ["doctor", "physician", "gp"],
+];
+const stemOf = (word: string) => (word.length > 3 ? word.replace(/(?:es|s)$/, "") : word);
+
+function askedRoleMissing(query: string, memories: MemoryHit[]): boolean {
+  const role = ASKED_ROLE.exec(query.normalize("NFKC").toLowerCase())?.[1].split(/\s+/).at(-1);
+  if (!role || GENERIC_ROLES.has(role)) return false;
+  const stem = stemOf(role);
+  const prefix = stem.length >= 5 ? stem.slice(0, Math.max(5, stem.length - 2)) : undefined;
+  const synonyms = new Set(SAME_ROLE.find((group) => group.includes(stem) || group.includes(role)) ?? []);
+  return !memories.some((memory) =>
+    (`${memory.title ?? ""} ${memory.content ?? ""}`.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []).some((word) =>
+      synonyms.has(word) || stemOf(word) === stem || (prefix !== undefined && word.startsWith(prefix))));
+}
+
 /**
  * Build coverage diagnostics for recall response.
  * Reports quality (strong/weak/none), max relevance scores, and promotion note.
  */
+const CALENDAR = /^(?:january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/;
+const UNMARKED: Readonly<Record<string, string>> = { ø: "o", ł: "l", đ: "d", ħ: "h", ı: "i", ß: "ss", æ: "ae", œ: "oe", þ: "th" };
+const foldName = (word: string) =>
+  word.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[øłđħıßæœþ]/g, (letter) => UNMARKED[letter]).replace(/['’]s$/, "");
+const wordsIn = (text: string) => text.normalize("NFKC").match(/[\p{L}\p{N}]+(?:['’]\p{L}+)?/gu) ?? [];
+
+function withinOneEdit(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1 || b.length < 4) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return a.slice(i + (a.length >= b.length ? 1 : 0)) === b.slice(i + (b.length >= a.length ? 1 : 0));
+}
+
+function askedNameMissing(query: string, memories: MemoryHit[]): boolean {
+  if (query === query.toLowerCase() || query === query.toUpperCase()) return false;
+  const held = new Set(memories.flatMap((memory) => wordsIn(`${memory.title ?? ""} ${memory.content ?? ""} ${(memory.tags ?? []).join(" ")}`)).map(foldName));
+  const sentences = memories.flatMap((memory) => String(memory.content ?? "").split(/[.?!;:\n]+/).map(wordsIn));
+  const plain = (word: string | undefined) => word !== undefined && /^\p{Ll}/u.test(word) && !STOPWORDS.has(word.toLowerCase());
+  const askedWords = new Set(wordsIn(query).map(foldName));
+  return query.normalize("NFKC").split(/[.?!;:\n]+/).some((clause) => {
+    const words = wordsIn(clause);
+    return words.some((word, index) => {
+      const name = foldName(word);
+      if (index === 0 || !/^\p{Lu}\p{Ll}/u.test(word) || STOPWORDS.has(name) || CALENDAR.test(name)) return false;
+      if (held.has(name) || [...held].some((other) => withinOneEdit(name, other))) return false;
+      const next = words.slice(index + 1, index + 3).find(plain)?.toLowerCase();
+      const previous = words.slice(Math.max(0, index - 2), index).reverse().find(plain)?.toLowerCase();
+      const sibling = (other: string | undefined) =>
+        other !== undefined && /^\p{Lu}\p{Ll}/u.test(other) && !askedWords.has(foldName(other)) && !CALENDAR.test(foldName(other));
+      return sentences.some((text) => text.some((other, at) =>
+        next !== undefined && at > 1 && other.toLowerCase() === next && sibling(text[at - 1]) ||
+          previous !== undefined && other.toLowerCase() === previous && sibling(text[at + 1])));
+    });
+  });
+}
+
 export function buildCoverageDiagnostics(
   memories: MemoryHit[],
   messages: MessageHit[],
@@ -106,6 +163,7 @@ export function buildCoverageDiagnostics(
     /** The local model's recall tuning; absent on hosted deployments. */
     localTuning?: LocalRecallTuning;
     codeEvidence?: MemoryHit[];
+    skipAskedName?: boolean;
   }
 ): CoverageDiagnostics {
   const memoryRelevanceMax =
@@ -135,7 +193,10 @@ export function buildCoverageDiagnostics(
   const requiresRequestedIdentifier = requestedIdentifiers.prNumbers.size > 0 || requestedIdentifiers.ticketIds.size > 0;
   const requestedIdentifierMatched = Boolean(top?.requestedPrTicketMatch ?? top?.rankingSignals?.requestedPrTicketMatch);
   const otherCode = options.localTuning !== undefined && topLacksAskedCode(options.query ?? "", top, options.codeEvidence ?? memories);
-  const hasStrongMemory = Boolean(top) && !otherCode &&
+  const roleBar = options.localTuning?.askedRoleVectorBar;
+  const roleMissing = roleBar !== undefined && topVector < roleBar && askedRoleMissing(options.query ?? "", options.codeEvidence ?? memories);
+  const nameMissing = options.localTuning !== undefined && !options.skipAskedName && askedNameMissing(options.query ?? "", options.codeEvidence ?? memories);
+  const hasStrongMemory = Boolean(top) && !otherCode && !roleMissing && !nameMissing &&
     topRelevance >= RECALL_V2_CALIBRATION.strongThreshold &&
     (!requiresRequestedIdentifier || requestedIdentifierMatched) &&
     ((topLexical >= RECALL_V2_CALIBRATION.strongLexicalMinimum &&
