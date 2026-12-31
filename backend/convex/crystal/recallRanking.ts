@@ -1566,14 +1566,16 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
     .slice(0, UPDATE_PAIR_LIMIT)
     .map((candidate) => {
       const { negated, words } = polarityOf(textWithoutNumbers(candidate));
-      return { candidate, negated, words: words.filter((word) => !NEGATION_WORDS.has(word)).join(" ") };
+      const clause = permissionClause(candidate.topicText ?? candidate.content);
+      return { candidate, negated, clause, words: words.filter((word) => !NEGATION_WORDS.has(word)).join(" ") };
     });
   best.forEach((first, position) => {
     for (const second of best.slice(position + 1)) {
-      if (first.negated === second.negated || first.words !== second.words) continue;
-      const wanted = queryPolarityFor(query, new Set(first.words.split(" ")));
+      const sameRule = first.negated !== second.negated && first.words === second.words;
+      if (!sameRule && !samePermission(first.clause, second.clause)) continue;
+      const wanted = sameRule ? queryPolarityFor(query, new Set(first.words.split(" "))) : permissionAsked(query, first.clause!, second.clause!);
       if (wanted === undefined) continue;
-      const [match, other] = first.negated === wanted ? [first, second] : [second, first];
+      const [match, other] = (sameRule ? first.negated : first.clause!.negated) === wanted ? [first, second] : [second, first];
       const gap = other.candidate.rankScore - match.candidate.rankScore;
       if (gap < 0 || gap > gapLimit) continue;
       const [older, newer] = writtenAt(match.candidate, now) <= writtenAt(other.candidate, now)
@@ -1583,6 +1585,53 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
       match.candidate.scoreValue = mapRecallRankScoreToClientScore(match.candidate.rankScore);
     }
   });
+}
+
+const PERMISSION_VERB = /^(?:permit|permits|permitted|allow|allows|allowed|prohibit|prohibits|prohibited|forbid|forbids|forbidden|ban|bans|banned)$/;
+const REFUSING_VERB = /^(?:prohibit|forbid|ban)/;
+const PERMISSION_HELPERS = new Set(["do", "does", "did", "is", "are", "was", "were", "be", "been", "may", "can", "will", "shall", "must"]);
+const TIME_WORDS = new Set(["after", "before", "until", "till", "from", "between", "since", "by"]);
+
+type PermissionClause = { negated: boolean; subject: string; topic: Set<string>; time: string };
+
+const plainWords = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[’`]/g, "'")
+  .replace(/\b(?:can't|cannot)\b/g, "can not").replace(/\bwon't\b/g, "will not").replace(/n't\b/g, " not")
+  .match(/[\p{L}\p{N}]+(?::\p{N}+)?/gu) ?? [];
+
+const negatedBefore = (words: string[], at: number) => words.slice(Math.max(0, at - 3), at).some((word) => NEGATION_WORDS.has(word));
+
+/**
+ * The first sentence that permits, allows, prohibits or forbids something: "The Juniper warehouse does not permit forklift
+ * loading after 18:40." has the subject "the juniper warehouse", the topic "forklift loading" and the time "after 18:40".
+ */
+function permissionClause(text: string): PermissionClause | undefined {
+  for (const sentence of text.split(/(?<!\d)[.!?;\n]+|[.!?;\n]+(?!\d)/)) {
+    const words = plainWords(sentence);
+    const at = words.findIndex((word) => PERMISSION_VERB.test(word));
+    if (at < 1) continue;
+    const subject = words.slice(0, at).filter((word) => !NEGATION_WORDS.has(word) && !PERMISSION_HELPERS.has(word)).join(" ");
+    const rest = words.slice(at + 1);
+    const timeAt = rest.findIndex((word, index) => TIME_WORDS.has(word) && /\d/.test(rest[index + 1] ?? ""));
+    const topic = new Set((timeAt < 0 ? rest : rest.slice(0, timeAt)).filter((word) => !ARTICLES.has(word)));
+    const time = timeAt < 0 ? "" : rest.slice(timeAt).filter((word, index, all) => TIME_WORDS.has(word) && /\d/.test(all[index + 1] ?? "") || /\d/.test(word)).join(" ");
+    return { negated: negatedBefore(words, at) !== REFUSING_VERB.test(words[at]), subject, topic, time };
+  }
+  return undefined;
+}
+
+/** Two clauses that allow and refuse the same kind of thing, for the same subject and at the same time. */
+function samePermission(a: PermissionClause | undefined, b: PermissionClause | undefined): boolean {
+  return !!a && !!b && a.negated !== b.negated && a.subject === b.subject && a.time === b.time &&
+    [...a.topic].some((word) => b.topic.has(word));
+}
+
+/** Whether the question asks what is refused (true) or allowed (false), when it names a permission verb and the pair's topic. */
+function permissionAsked(query: string, a: PermissionClause, b: PermissionClause): boolean | undefined {
+  const words = plainWords(query);
+  const named = new Set([...a.subject.split(" "), ...a.topic, ...b.topic].filter((word) => word && !ARTICLES.has(word)));
+  if (!words.some((word) => named.has(word))) return undefined;
+  const asked = new Set(words.flatMap((word, at) => PERMISSION_VERB.test(word) ? [negatedBefore(words, at) !== REFUSING_VERB.test(word)] : []));
+  return asked.size === 1 ? [...asked][0] : undefined;
 }
 
 /** The lower-case text with every number as "#", punctuation and apostrophes kept. */

@@ -122,7 +122,10 @@ const wordsIn = (text: string) => text.normalize("NFKC").match(/[\p{L}\p{N}]+(?:
 
 const HONORIFICS = new Set(["dr", "mr", "mrs", "ms", "prof"]);
 const ASKED_TIME = /\b(?:what\s+(?:exact\s+)?time|at\s+what\s+time)\b(?!\s+(?:zones?|frames?|periods?|of)\b)/i;
-const TIME_GIVEN = /\d|\b(?:noon|midnight|midday)\b/i;
+const HOUR = String.raw`(?:[01]?\d|2[0-3])`;
+const NOT_AN_AMOUNT = String.raw`(?![\p{L}\p{N}]|[:.,/-]\d|\s*%|\s+\p{Lu}|\s+(?:days?|weeks?|months?|years?|people|persons?|percent|minutes?|floors?|desks?|rooms?|km|miles?|kg)\b)`;
+/** A time of day: "18:40", "6 pm", "17h30", "8 Uhr", "0830", "at 9", "9 to 5", "from 8 until 16", "noon"; not "22 Quay Road" or "4G". */
+const TIME_GIVEN = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${HOUR}[:.][0-5]\d(?!\d)|${HOUR}\s?(?:[aApP]\.?[mM](?![\p{L}\p{N}])|[uU]hr(?!\p{L})|[hH](?:[0-5]\d)?(?![\p{L}\p{N}]))|0\d[0-5]\d(?!\d)|(?:[aA]t|[uU]m|à|a las|alle|om|kl\.?|klockan|klokken|[fF]rom|[uU]ntil|till|bis|von|ab|dès)\s+${HOUR}${NOT_AN_AMOUNT}|${HOUR}\s?(?:-|–|to|until|till|bis|à)\s?${HOUR}${NOT_AN_AMOUNT}|[nN]oon|[mM]idnight|[mM]idday)`, "u");
 
 function askedTimeMissing(query: string, memories: MemoryHit[]): boolean {
   return ASKED_TIME.test(query) && !memories.slice(0, 3).some((memory) => TIME_GIVEN.test(`${memory.title ?? ""} ${memory.content ?? ""}`));
