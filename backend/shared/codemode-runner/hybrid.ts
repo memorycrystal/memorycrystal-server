@@ -343,7 +343,7 @@ function executeResult(result: CodeModeResult, redact: (text: string) => string,
   return { content: [{ type: "text", text: JSON.stringify({ result: result.value ?? null, ...logs, ...hint }) }] };
 }
 
-const TRUNCATED_HINT = "Only the start of the value came back: it is longer than the result limit. Return a long text in slices, such as return (await crystal.getMemory({ memoryId })).memory.content.slice(0, 20000), then slice(20000, 40000) in the next call.";
+const TRUNCATED_HINT = "Only the start of the value came back: it is longer than the result limit. Return a long text in slices, such as return (await crystal.getMemory({ memoryId, channel, projectId })).memory.content.slice(0, 20000), then slice(20000, 40000) in the next call, with the channel and projectId of the recall that found the memory.";
 
 const MISSING_RETURN_HINT = "The code has no return, so the value of its last line was not sent back. Put return before it.";
 

@@ -1566,14 +1566,16 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
     .slice(0, UPDATE_PAIR_LIMIT)
     .map((candidate) => {
       const { negated, words } = polarityOf(textWithoutNumbers(candidate));
-      return { candidate, negated, words: words.filter((word) => !NEGATION_WORDS.has(word)).join(" ") };
+      const clause = permissionClause(candidate.topicText ?? candidate.content);
+      return { candidate, negated, clause, words: words.filter((word) => !NEGATION_WORDS.has(word)).join(" ") };
     });
   best.forEach((first, position) => {
     for (const second of best.slice(position + 1)) {
-      if (first.negated === second.negated || first.words !== second.words) continue;
-      const wanted = queryPolarityFor(query, new Set(first.words.split(" ")));
+      const sameRule = first.negated !== second.negated && first.words === second.words;
+      if (!sameRule && !samePermission(first.clause, second.clause)) continue;
+      const wanted = sameRule ? queryPolarityFor(query, new Set(first.words.split(" "))) : permissionAsked(query, first.clause!, second.clause!);
       if (wanted === undefined) continue;
-      const [match, other] = first.negated === wanted ? [first, second] : [second, first];
+      const [match, other] = (sameRule ? first.negated : first.clause!.negated) === wanted ? [first, second] : [second, first];
       const gap = other.candidate.rankScore - match.candidate.rankScore;
       if (gap < 0 || gap > gapLimit) continue;
       const [older, newer] = writtenAt(match.candidate, now) <= writtenAt(other.candidate, now)
@@ -1583,6 +1585,63 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
       match.candidate.scoreValue = mapRecallRankScoreToClientScore(match.candidate.rankScore);
     }
   });
+}
+
+const PERMISSION_VERB = /^(?:permit|permits|permitted|allow|allows|allowed|prohibit|prohibits|prohibited|forbid|forbids|forbidden|ban|bans|banned)$/;
+const REFUSING_VERB = /^(?:prohibit|forbid|ban)/;
+const PERMISSION_HELPERS = new Set(["do", "does", "did", "is", "are", "was", "were", "be", "been", "may", "can", "will", "shall", "must"]);
+const TIME_WORDS = new Set(["after", "before", "until", "till", "from", "between", "since", "by"]);
+const PERMISSION_TOPIC_FILLER = new Set(["in", "on", "at", "of", "for", "to", "with", "into", "onto", "near", "during", "within", "without", "and", "or"]);
+const PERMISSION_NOUN_NEXT = new Set(["for", "of", "on", "is", "are", "was", "were", "has", "have", "expire", "expires", "expired", "ends", "end", "holder", "holders", "office"]);
+const PERMISSION_BASE_FORM = /^(?:permit|allow|prohibit|forbid|ban)$/;
+export const CLOCK_DAYS = new Set("abril agosto août apr april aprile aug august augusti augustus avril dec december desember dezember dicembre diciembre dienstag dimanche dinsdag domenica domingo donderdag donnerstag décembre enero feb febbraio febrero februar februari february fredag freitag fri friday février gennaio giovedì giugno jan januar januari january janvier jeudi jueves juillet juin jul juli julio july jun june juni junio luglio lundi lunedì lunes lördag lørdag maandag maart maggio mai maj mandag mar march mardi mars martedì martes marts marzo may mayo mei mercoledì mercredi mittwoch miércoles mon monday montag märz måndag nov november novembre noviembre oct october octobre octubre oktober onsdag ottobre sabato samedi samstag sat saturday sep sept september septembre septiembre settembre sonnabend sonntag sun sunday sábado söndag søndag thu thur thurs thursday tirsdag tisdag torsdag tue tues tuesday vendredi venerdì viernes vrijdag wed wednesday woensdag zaterdag zondag".split(" "));
+export const TIME_ZONE = /^(?:UTC|GMT|Z|ET|CT|MT|PT|BST|IST|CET|CEST|EET|EEST|WET|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|AST|ADT|NST|NDT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT|JST|KST|SGT|HKT|SAST|MEZ|MESZ)$/;
+export const clockDay = (word: string) => {
+  const plain = word.normalize("NFC").toLowerCase();
+  return CLOCK_DAYS.has(plain) || CLOCK_DAYS.has(plain.replace(/(?:s|ar|er)$/, ""));
+};
+
+const permissionVerbAt = (words: string[], at: number) => PERMISSION_VERB.test(words[at]) && !PERMISSION_NOUN_NEXT.has(words[at + 1] ?? "") &&
+  (!PERMISSION_BASE_FORM.test(words[at]) || PERMISSION_HELPERS.has(words[at - 1] ?? "") || NEGATION_WORDS.has(words[at - 1] ?? "") || words[at - 1] === "to");
+
+type PermissionClause = { negated: boolean; subject: string; topic: Set<string>; place: string; time: string };
+
+const plainWords = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[’`]/g, "'")
+  .replace(/\b(?:can't|cannot)\b/g, "can not").replace(/\bwon't\b/g, "will not").replace(/n't\b/g, " not")
+  .match(/[\p{L}\p{N}]+(?::\p{N}+)?/gu) ?? [];
+
+const negatedBefore = (words: string[], at: number) => words.slice(Math.max(0, at - 3), at).some((word) => NEGATION_WORDS.has(word));
+
+function permissionClause(text: string): PermissionClause | undefined {
+  for (const sentence of text.replace(/(?<![\p{L}\p{N}])([aApP])\.\s?[mM](\.?)(?![\p{L}\p{N}])(?=(\s*(?:$|\p{Lu}\p{L}*))?)/gu, (_, letter: string, dot: string, ends?: string) =>
+    `${letter.toLowerCase()}m${dot && ends !== undefined && !clockDay(ends.trim()) && !TIME_ZONE.test(ends.trim()) ? "." : ""}`).split(/(?<!\d)[.!?;\n]+|[.!?;\n]+(?!\d)/)) {
+    const words = plainWords(sentence);
+    const at = words.findIndex((_, index) => permissionVerbAt(words, index));
+    if (at < 1) continue;
+    const subject = words.slice(0, at).filter((word) => !NEGATION_WORDS.has(word) && !PERMISSION_HELPERS.has(word)).join(" ");
+    const rest = words.slice(at + 1);
+    const timeAt = rest.findIndex((word, index) => TIME_WORDS.has(word) && /\d|^(?:noon|midnight|midday)$/.test(rest[index + 1] ?? ""));
+    const object = (timeAt < 0 ? rest : rest.slice(0, timeAt)).filter((word) => !ARTICLES.has(word));
+    const placeAt = object.findIndex((word) => PERMISSION_TOPIC_FILLER.has(word));
+    const topic = new Set(placeAt < 0 ? object : object.slice(0, placeAt));
+    const place = placeAt < 0 ? "" : object.slice(placeAt).join(" ");
+    const time = timeAt < 0 ? "" : rest.slice(timeAt).filter((word) => !ARTICLES.has(word)).join(" ");
+    return { negated: negatedBefore(words, at) !== REFUSING_VERB.test(words[at]), subject, topic, place, time };
+  }
+  return undefined;
+}
+
+function samePermission(a: PermissionClause | undefined, b: PermissionClause | undefined): boolean {
+  return !!a && !!b && a.negated !== b.negated && a.subject === b.subject && a.place === b.place && a.time === b.time &&
+    [...a.topic].some((word) => b.topic.has(word));
+}
+
+function permissionAsked(query: string, a: PermissionClause, b: PermissionClause): boolean | undefined {
+  const words = plainWords(query);
+  const named = new Set([...a.subject.split(" "), ...a.topic, ...b.topic].filter((word) => word && !ARTICLES.has(word)));
+  if (!words.some((word) => named.has(word))) return undefined;
+  const asked = new Set(words.flatMap((word, at) => PERMISSION_VERB.test(word) ? [negatedBefore(words, at) !== REFUSING_VERB.test(word)] : []));
+  return asked.size === 1 ? [...asked][0] : undefined;
 }
 
 /** The lower-case text with every number as "#", punctuation and apostrophes kept. */
