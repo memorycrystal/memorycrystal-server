@@ -272,7 +272,7 @@ async function addEarlierVersions(state: RecallRuntime): Promise<void> {
       for (const memory of memoriesById.get(String(doc._id)) ?? []) {
         memory.earlierVersions = [
           ...(memory.earlierVersions ?? []),
-          { title: String(doc.title ?? ""), text: scoringText(doc).fullText, createdAt: Number(doc.createdAt) },
+          { title: String(doc.title ?? ""), text: scoringText(doc).fullText, createdAt: Number(doc.contentUpdatedAt ?? doc.createdAt) },
         ];
         follow(memory, doc.supersedesMemoryId);
       }

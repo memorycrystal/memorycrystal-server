@@ -5,7 +5,7 @@ const SECRET_KEY_NAME = String.raw`(?!(?:[A-Za-z0-9_-]{0,64}token[A-Za-z0-9_-]{0
 // path, an address or a host name.
 const SECRET_IN_PROSE = String.raw`\b((?:pass(?:word|code|phrase|wd)?|pwd|login|api key|access key|secret key|token|secret|mot de passe)(?:\s(?:for|of|to|on|at|in|du|de|pour)(?:\s[^\s:=]{1,30}){1,4}?)?(?:\s(?:is|was|est)(?:\s(?:now|currently|still))?|(?:\s(?:is|was|has been))?\s(?:changed|set|reset|updated)\sto|\s?[:=])\s["'\x60]?)`
   + String.raw`(?![^\s[]{0,64}\[REDACTED|\d+-?[a-z]+\b|\d{4}-\d\d|[~.]{0,2}/|[a-z]{2,10}://|[^\s@]{1,64}@[^\s@]{1,64}\.[a-z]|(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,10}\b(?!\S*[!$%^&*]))`
-  + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,;:!?)]`;
+  + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,)]`;
 
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/-{5}BEGIN [A-Z ]{0,40}PRIVATE KEY-{5}[\s\S]*?(?:-{5}END [A-Z ]{0,40}PRIVATE KEY-{5}|$)/g, "[REDACTED_PRIVATE_KEY]"],
@@ -21,7 +21,7 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]"],
   [new RegExp(`([?&]${SECRET_KEY_NAME}=)[^&\\s]+`, "gi"), "$1[REDACTED]"],
   [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^"',\\s}\\n]+)`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+!*)`, "gi"), "$1[REDACTED]"],
   [new RegExp(SECRET_IN_PROSE, "gi"), "$1[REDACTED]"],
 ];
 

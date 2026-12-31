@@ -196,7 +196,7 @@ export function recallFiltersApplied(state: RecallRuntime): string[] {
 /**
  * Coverage of the ranked memories. Without a strong result, a long list is mostly near misses, so a local profile may
  * return only the first few. A filter or a mode other than general lifts that limit, because the caller then wants what it
- * selects.
+ * selects, and so does a missing asked name when it is the only reason the answer is weak.
  */
 function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any[], filtersApplied: string[]) {
   const localTuning = localRecallTuning();

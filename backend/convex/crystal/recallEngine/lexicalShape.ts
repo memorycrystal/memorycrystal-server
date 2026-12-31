@@ -13,6 +13,7 @@ export function shapeLexicalCandidates(candidates: Array<RecallRankingCandidate 
     category: candidate.category,
     tags: candidate.tags ?? [],
     createdAt: candidate.createdAt ?? Date.now(),
+    contentUpdatedAt: candidate.contentUpdatedAt,
     source: candidate.source,
     supersededByMemoryId: candidate.supersededByMemoryId,
     supersedesMemoryId: candidate.supersedesMemoryId,

@@ -60,12 +60,6 @@ function changeStatements(memory: DatedText): Set<string> {
   return subjectWords(changeSentences(memory).join("\n"));
 }
 
-function asksOrDeniesChange(memory: DatedText): boolean {
-  const sentences = memory.text.split(/(?<=[.!?;])\s+|\n+/).filter((sentence) => sentence.trim() !== "");
-  return sentences.length > 0 && (sentences.every((sentence) => /\?\s*$/.test(sentence)) ||
-    sentences.some((sentence) => NEGATED_CHANGE.test(sentence)) && changeSentences(memory).length === 0);
-}
-
 /** True when the memory only considers, proposes or rejects a change. */
 function isOnlyProposal({ title, text }: DatedText): boolean {
   if (text.length > MAX_UPDATE_CHARS) return false;
@@ -149,24 +143,10 @@ function namesOldValueOf(newer: DatedText, older: DatedText): boolean {
   }));
 }
 
-const plainSentence = (text: string) => !/[?<>≤≥\r\n\v\f\u0085\u2028\u2029]|[.!;]\s+\S|\b(?:not|never|no|none|nor|neither|without|cannot)\b|\p{L}n['’]t\b/iu.test(text.normalize("NFKC").trim());
-
-const sameTitle = (a: DatedText, b: DatedText) => [...subjectWords(a.title)].join(" ") === [...subjectWords(b.title)].join(" ");
-
-const UPGRADE_FROM = /^(.+?) (?:runs on|is on|uses|needs|requires) ((?:[^\s\d]+ ){0,2}[^\s\d]+) (\d+(?:[.,]\d+)*)\.?$/iu;
-const UPGRADE_TO = /^(.+?) (?:was|has been|is now|is) (?:upgraded|downgraded|updated|moved|migrated) to ((?:[^\s\d]+ ){0,2}[^\s\d]+) (\d+(?:[.,]\d+)*)(?: ([^.]+))?\.?$/iu;
-
-function upgradedUnderTitle(newer: DatedText, older: DatedText): boolean {
-  const from = UPGRADE_FROM.exec(older.text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0]);
-  const to = UPGRADE_TO.exec(newer.text.normalize("NFKC").trim());
-  return sameTitle(newer, older) && plainSentence(newer.text) && from !== null && to !== null && (to[4] === undefined || isTail(valueParts(to[4]))) &&
-    from[1].toLowerCase() === to[1].toLowerCase() && from[2].toLowerCase() === to[2].toLowerCase() && from[3] !== to[3];
-}
-
 /** True when `newer` reads as an update of `older`. The caller has checked that it is the newer one. */
 export function readsAsUpdateOf(newer: DatedText, older: DatedText): boolean {
   if (sameWordsReordered(newer.text, older.text) || isOnlyProposal(newer) || nameSiblings(newer, older)) return false;
-  if (namesOldValueOf(newer, older) || upgradedUnderTitle(newer, older)) return true;
+  if (namesOldValueOf(newer, older)) return true;
   const changed = changeStatements(newer);
   if (changed.size === 0 || keepsOldValue(newer, older)) return false;
   const newerTitle = subjectWords(newer.title);
@@ -198,47 +178,24 @@ const VALUE_VERB = /^(?:is|are|was|were|costs?|equals)$/;
 /** "From February the rent is ...", "As of May 2026, the rent is ...": when the value starts. */
 const STARTS_WITH_DATE = /^\s*(?:from|since|as of|starting|beginning|effective|now|currently|today)\b/i;
 const DATE_WORDS = 5;
-const TAIL = /^(?:since|from|as|after|starting|beginning|effective|following|because|due|until)$/;
-const TIME_TAIL = /^(?:from|as|until|starting|beginning|effective)$/;
-const MONTH = /^(?:january|february|march|april|may|june|july|august|september|october|november|december)$/;
-const TIME_WORD = /^(?:\d{4}|\d{1,2}[.:]\d{2}|now|today|tomorrow|tonight|immediately|next|this|coming|then|on|onwards?|of|the|start|beginning|end|mid|early|late|week|month|year|quarter|spring|summer|autumn|fall|winter|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|may|june|july|august|september|october|november|december)$/;
-const isTime = (words: readonly string[]) => words.every((word, index) => TIME_WORD.test(word) ||
-  /^\d{1,2}(?:st|nd|rd|th)?$/.test(word) && (MONTH.test(words[index - 1] ?? "") || MONTH.test(words[index + 1] ?? "")));
-const TAIL_WORDS = 6;
-const isTail = (words: readonly string[]) => words.length <= TAIL_WORDS && TAIL.test(words[0] ?? "") && (!TIME_TAIL.test(words[0]) || isTime(words.slice(1)));
-const valueParts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]/gu) ?? [];
-const PLAIN_VERB = /^(?:needs|requires|uses|holds|takes)$/;
-const strictParts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]|[^\p{L}\p{N}\s.,;:!?'’"]+/gu) ?? [];
 
 /**
  * True when both texts are one sentence with another number: "The rent for the depot is 4200 euros" and "... is 5100 euros".
  * A number in front of the verb is part of the subject ("Berth 4 is ..."), and so is a date in the title.
  */
 function restatesWithOtherNumber(newer: DatedText, older: DatedText): boolean {
-  if (nameSiblings(newer, older) || nameDifferentSubjects(newer, older) || isOnlyProposal(newer) || asksOrDeniesChange(newer)) return false;
+  if (nameSiblings(newer, older) || nameDifferentSubjects(newer, older) || isOnlyProposal(newer)) return false;
   const titles = [newer, older].map(({ title }) => [...subjectWords(title)].filter((word) => VALUE_WORD.test(word)));
   if (titles[0].length > 0 && titles[1].length > 0 && titles[0].join(" ") !== titles[1].join(" ")) return false;
-  const said = valueParts(newer.text);
-  const right = valueParts(older.text);
+  const parts = (text: string) => text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:[.,:]\p{N}+)*|[:=]/gu) ?? [];
+  const said = parts(newer.text);
+  const right = parts(older.text);
   const extra = said.length - right.length;
-  const datePrefix = extra > 0 && extra <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text);
-  const named = right.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
-  const before = (verb: number) => verb >= 1 && subjectWords(right.slice(0, verb).join(" ")).size > 0;
-  const changedIn = (left: string[]) => left.length === right.length ? right.flatMap((part, index) => part === left[index] ? [] : [index]) : [];
-  const r29 = changedIn(datePrefix ? said.slice(extra) : said);
-  if (before(named) && r29.length > 0 && r29.every((index) => index > named && /\d/.test(said[index + (datePrefix ? extra : 0)]) && /\d/.test(right[index]))) return true;
-  if (!plainSentence(newer.text) || !plainSentence(older.text)) return false;
-  const words = strictParts(newer.text);
-  const base = strictParts(older.text);
-  const more = words.length - base.length;
-  const left = more > 0 && more <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text) && isTime(words.slice(1, more)) ? words.slice(more) : more > 0 && isTail(words.slice(base.length)) ? words.slice(0, base.length) : words;
-  const valueAt = base.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
-  const verb = valueAt >= 0 ? valueAt : base.findIndex((part, index) => PLAIN_VERB.test(part) || part === "runs" && base[index + 1] === "on");
-  if (verb < 1 || subjectWords(base.slice(0, verb).join(" ")).size === 0 || base.slice(0, verb).some((part) => /^(?:that|which|who)$/.test(part))) return false;
-  const changed = left.length === base.length ? base.flatMap((part, index) => part === left[index] ? [] : [index]) : [];
-  const numbers = base.flatMap((part, index) => index > verb && /\d/.test(part) ? [index] : []);
-  const plain = /^\d+(?:[.,:]\d+)*$/;
-  return changed.length === 1 && numbers.length === 1 && changed[0] === numbers[0] && plain.test(left[changed[0]]) && plain.test(base[changed[0]]);
+  const left = extra > 0 && extra <= DATE_WORDS && STARTS_WITH_DATE.test(newer.text) ? said.slice(extra) : said;
+  const verb = right.findIndex((part) => VALUE_VERB.test(part) || part === ":" || part === "=");
+  if (verb < 1 || left.length !== right.length || subjectWords(right.slice(0, verb).join(" ")).size === 0) return false;
+  const changed = right.flatMap((part, index) => part === left[index] ? [] : [index]);
+  return changed.length > 0 && changed.every((index) => index > verb && /\d/.test(left[index]) && /\d/.test(right[index]));
 }
 
 /** True when `newer` can stand in for `older` in an answer: an update of it that is about the same subject. */
@@ -337,7 +294,7 @@ function differences(a: string[], b: string[]): { shared: string[]; slots: Slot[
 function describeDifferentSubjects(newer: DatedText, older: DatedText): boolean {
   if (CHANGE.test(newer.text) || newer.text.length > MAX_UPDATE_CHARS || older.text.length > MAX_UPDATE_CHARS) return false;
   const [a, b] = [newer, older].map(({ text }) =>
-    text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0].match(/[\p{L}\p{N}]+(?:['’.,:@/_-]+[\p{L}\p{N}]+)*|[:=]/gu) ?? []);
+    text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0].match(/(?<![\p{L}\p{N}])\p{L}(?:\+\+|#)(?![\p{L}\p{N}])|[\p{L}\p{N}]+(?:['’.,:@/_-]+[\p{L}\p{N}]+)*|[:=]/gu) ?? []);
   const { shared, slots } = differences(a, b);
   const capitals = new Set([...a.slice(1), ...b.slice(1)].filter((word) => /^\p{Lu}/u.test(word)).map((word) => word.toLowerCase()));
   const names = (words: string[], pattern: RegExp) =>

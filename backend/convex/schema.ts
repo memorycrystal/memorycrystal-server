@@ -166,6 +166,7 @@ export default defineSchema({
     // so existing hygiene / wake / stale readers keep their current meaning.
     lastRecalledAt: v.optional(v.number()),
     createdAt: v.number(),
+    contentUpdatedAt: v.optional(v.number()),
     source: memorySource,
     sessionId: v.optional(v.id("crystalSessions")),
     channel: v.optional(v.string()),

@@ -179,13 +179,20 @@ function describeIssues(error: z.ZodError): string {
  * Unknown arguments are ignored, not refused, so a client with an older tool list keeps working. The caller is told in a
  * second text block, because a misspelt filter would otherwise look like an unfiltered result.
  */
-function withIgnoredArguments(result: CallToolResult, args: unknown, accepted: unknown, known: string[]): CallToolResult {
+function withIgnoredArguments(result: CallToolResult, args: unknown, accepted: unknown, known: string[], unused: string[] = []): CallToolResult {
   const ignored = droppedKeys(args, accepted);
-  if (ignored.length === 0) return result;
+  const given = (accepted ?? {}) as Record<string, unknown>;
+  const notUsed = unused.filter((key) => given[key] !== undefined);
+  if (ignored.length === 0 && notUsed.length === 0) return result;
   const names = ignored.slice(0, 10).map((key) => key.slice(0, 60)).join(", ");
-  const text = `Ignored unknown arguments: ${names}. This tool accepts: ${known.join(", ") || "no arguments"}.`;
+  const text = [
+    ...(ignored.length ? [`Ignored unknown arguments: ${names}. This tool accepts: ${known.join(", ") || "no arguments"}.`] : []),
+    ...(notUsed.length ? [`Ignored arguments: ${notUsed.join(", ")}. Only the npm (stdio) server uses them, when it creates a missing knowledge base.`] : []),
+  ].join(" ");
   return { ...result, content: [...result.content, { type: "text", text }] };
 }
+
+const UNUSED_HERE: Record<string, string[]> = { crystal_import_knowledge: ["description", "sourceType", "sourceRole", "agentIds"] };
 
 /** The paths of keys that the schema dropped, such as `chunks[0].tags`. */
 function droppedKeys(given: unknown, kept: unknown, path = ""): string[] {
@@ -773,10 +780,6 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       description: MCP_TOOLS.crystal_import_knowledge.description,
       inputSchema: MCP_TOOLS.crystal_import_knowledge.input,
     },
-    // description, sourceType, sourceRole, agentIds and scope are advertised by both servers but only
-    // describe a knowledge base that is created when a name is missing (the stdio server does that);
-    // the hosted server resolves existing knowledge bases only, so the import request carries the chunks alone,
-    // exactly as the stdio server sends it.
     async ({ knowledgeBaseId, knowledgeBaseName, chunks, scope }) => {
       try {
         const id = await resolveKnowledgeBaseId(knowledgeBaseId, knowledgeBaseName, { scope });
@@ -827,6 +830,10 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     })),
   }));
 
+  server.server.setRequestHandler(z.object({ method: z.literal(INVALID_CALL), params: z.object({ message: z.string() }) }), (request) => {
+    throw Object.assign(new Error(request.params.message), { code: ErrorCode.InvalidParams });
+  });
+
   // Not the SDK's handler: it answers wrong arguments with raw validator JSON, and drops unknown ones in silence.
   const inputs = new Map(listed.map((tool) => [tool.name, z.object(tool.input)]));
   server.server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
@@ -841,7 +848,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
       }
       const run = tool.handler as (args: unknown, extra: unknown) => CallToolResult | Promise<CallToolResult>;
-      return withIgnoredArguments(await run(parsed.data, extra), args, parsed.data, Object.keys(input.shape));
+      return withIgnoredArguments(await run(parsed.data, extra), args, parsed.data, Object.keys(input.shape), UNUSED_HERE[name]);
     } catch (error) {
       return toolErrorResult(error instanceof Error ? error.message : String(error));
     }
@@ -922,19 +929,26 @@ function withArguments(body: unknown): unknown {
   return { ...obj, params: { ...params, arguments: {} } };
 }
 
+const INVALID_CALL = "memorycrystal/invalid-call";
+
 /** A tools/call that the SDK would refuse with raw validator JSON and the code for a server fault. */
-function malformedCall(body: unknown): { id: unknown; message: string } | null {
-  for (const item of Array.isArray(body) ? body : [body]) {
-    if (!item || typeof item !== "object" || item.method !== "tools/call" || item.id === undefined) continue;
-    const params = item.params;
-    if (!params || typeof params !== "object" || typeof params.name !== "string" || !params.name) {
-      return { id: item.id, message: "Invalid params: params.name must be the name of a tool." };
-    }
-    if (typeof params.arguments !== "object" || Array.isArray(params.arguments)) {
-      return { id: item.id, message: "Invalid params: params.arguments must be an object." };
-    }
+function malformedCall(item: any): string | null {
+  if (!item || typeof item !== "object" || item.method !== "tools/call" || item.id === undefined) return null;
+  const params = item.params;
+  if (!params || typeof params !== "object" || typeof params.name !== "string" || !params.name) {
+    return "Invalid params: params.name must be the name of a tool.";
+  }
+  if (typeof params.arguments !== "object" || Array.isArray(params.arguments)) {
+    return "Invalid params: params.arguments must be an object.";
   }
   return null;
+}
+
+function answerMalformedInBatch(body: unknown[]): unknown[] {
+  return body.map((item: any) => {
+    const message = malformedCall(item);
+    return message === null ? item : { jsonrpc: "2.0", id: item.id, method: INVALID_CALL, params: { message } };
+  });
 }
 
 /** The media type of a header such as Content-Type or one entry of Accept, lower case and without parameters. */
@@ -974,12 +988,13 @@ async function handleMcpRequest(req: Request, res: express.Response) {
       return;
     }
   }
-  const body = normalizeMissingArguments(req.body);
-  const malformed = malformedCall(body);
-  if (malformed) {
-    res.json({ jsonrpc: "2.0", error: { code: ErrorCode.InvalidParams, message: malformed.message }, id: malformed.id });
+  const normalized = normalizeMissingArguments(req.body);
+  const malformed = Array.isArray(normalized) ? null : malformedCall(normalized);
+  if (malformed !== null) {
+    res.json({ jsonrpc: "2.0", error: { code: ErrorCode.InvalidParams, message: malformed }, id: (normalized as { id?: unknown }).id });
     return;
   }
+  const body = Array.isArray(normalized) ? answerMalformedInBatch(normalized) : normalized;
   const toolMode = resolveToolMode();
   const server = createServer(req, toolMode);
   const transport = new StreamableHTTPServerTransport({
@@ -997,12 +1012,14 @@ async function handleMcpRequest(req: Request, res: express.Response) {
     await server.connect(transport);
     await transport.handleRequest(req, res, body);
   } catch (error) {
+    const frames = error instanceof Error ? (error.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line)).slice(0, 5).join("\n") : "";
+    console.error(`[mcp] request failed in the transport: type=${error instanceof Error ? error.name : typeof error}${frames ? `\n${frames}` : ""}`);
     if (!res.headersSent) {
       res.status(500).json({
         jsonrpc: "2.0",
         error: {
           code: -32603,
-          message: error instanceof Error ? error.message : "Internal server error",
+          message: "Internal server error",
         },
         id: null,
       });

@@ -192,6 +192,7 @@ async function lexicalCandidate(
     accessCount: source.accessCount ?? 0,
     lastAccessedAt: source.lastAccessedAt,
     createdAt: source.createdAt,
+    contentUpdatedAt: source.contentUpdatedAt,
     source: source.source,
     supersededByMemoryId: source.supersededByMemoryId,
     supersedesMemoryId: source.supersedesMemoryId,

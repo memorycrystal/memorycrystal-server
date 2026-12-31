@@ -81,6 +81,7 @@ export const semanticSearch = internalAction({
       category: string;
       tags: string[];
       createdAt: number;
+      contentUpdatedAt?: number;
       // ILL-104 — provenance surfaced to the recall payload (mcpRecall -> model).
       source?: string;
       supersededByMemoryId?: string;
@@ -205,6 +206,7 @@ export const semanticSearch = internalAction({
           accessCount: doc.accessCount ?? 0,
           lastAccessedAt: doc.lastAccessedAt,
           createdAt: doc.createdAt,
+          contentUpdatedAt: doc.contentUpdatedAt,
           source: (doc as { source?: string }).source,
           supersededByMemoryId: (doc as { supersededByMemoryId?: string }).supersededByMemoryId,
           supersedesMemoryId: (doc as { supersedesMemoryId?: string }).supersedesMemoryId,
@@ -260,6 +262,7 @@ export const semanticSearch = internalAction({
       category: doc.category,
       tags: doc.tags ?? [],
       createdAt: doc.createdAt ?? Date.now(),
+      contentUpdatedAt: doc.contentUpdatedAt,
       // ILL-104 — surface provenance on the semantic (vector) production path.
       source: doc.source,
       supersededByMemoryId: doc.supersededByMemoryId,

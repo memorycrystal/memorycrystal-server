@@ -27,6 +27,7 @@ const MCP_API = new Set([
   "triggers", "turn", "update", "wake", "whoami",
 ].map((name) => `/api/mcp/${name}`));
 const API_TREES = ["/api/knowledge-bases", "/api/research"];
+const LOOPBACK_IN_TREES = /^\/api\/research\/artifacts\/(?:upload-url|[^/]+\/read)(?:\/|$)/;
 
 /** The MCP address, and two forms of it that apps and older setup instructions use. The bridge itself only knows `/mcp`. */
 const MCP_PATHS = new Set(["/mcp", "/mcp/", "/api/mcp", "/api/mcp/"]);
@@ -36,6 +37,7 @@ export function routeFor(path) {
   if (!/^(\/[A-Za-z0-9_~:-][A-Za-z0-9_.~:-]*)+\/?$/.test(path)) return null;
   if (MCP_PATHS.has(path)) return "bridge";
   if (MCP_API.has(path) || path === "/api/memories") return "site";
+  if (LOOPBACK_IN_TREES.test(path)) return null;
   return API_TREES.some((tree) => path === tree || path.startsWith(`${tree}/`)) ? "site" : null;
 }
 

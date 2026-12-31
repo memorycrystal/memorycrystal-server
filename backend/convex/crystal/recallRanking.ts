@@ -35,6 +35,7 @@ export type RecallRankingCandidate = {
   accessCount?: number;
   lastAccessedAt?: number;
   createdAt?: number;
+  contentUpdatedAt?: number;
   salienceScore?: number;
   channel?: string;
   /** Set by the memory visibility path when the candidate shares the request project. */
@@ -1297,7 +1298,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     for (const indices of clusters.values()) {
       if (indices.length < 2) continue;
       const chronological = [...indices].sort((left, right) =>
-        (scored[left].createdAt ?? now) - (scored[right].createdAt ?? now) ||
+        writtenAt(scored[left], now) - writtenAt(scored[right], now) ||
         scored[left].memoryId.localeCompare(scored[right].memoryId),
       );
       const newest = scored[chronological[chronological.length - 1]].memoryId;
@@ -1362,13 +1363,15 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
 /** How many of the best candidates are compared with each other to find updates. */
 const UPDATE_PAIR_LIMIT = 20;
 
+const writtenAt = (candidate: RecallRankingCandidate, fallback: number) => candidate.contentUpdatedAt ?? candidate.createdAt ?? fallback;
+
 const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title, text: candidate.topicText ?? candidate.content });
 
 /** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
 function versionsOfOneFact(
   a: RecallRankingCandidate, b: RecallRankingCandidate, askedNumbers: readonly string[], now: number,
 ): boolean {
-  const [older, newer] = (a.createdAt ?? now) <= (b.createdAt ?? now) ? [a, b] : [b, a];
+  const [older, newer] = writtenAt(a, now) <= writtenAt(b, now) ? [a, b] : [b, a];
   // "Which kit has 17 fasteners?" chooses between the memories that say 17 and 71, unless one clearly updates the other.
   const byTitle = holdsAskedNumbers(a, askedNumbers) === holdsAskedNumbers(b, askedNumbers);
   return anyVersion(newer, older, (version) =>
@@ -1549,7 +1552,7 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
       const [match, other] = first.negated === wanted ? [first, second] : [second, first];
       const gap = other.candidate.rankScore - match.candidate.rankScore;
       if (gap < 0 || gap > gapLimit) continue;
-      const [older, newer] = (match.candidate.createdAt ?? now) <= (other.candidate.createdAt ?? now)
+      const [older, newer] = writtenAt(match.candidate, now) <= writtenAt(other.candidate, now)
         ? [match.candidate, other.candidate] : [other.candidate, match.candidate];
       if (anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       match.candidate.rankScore = other.candidate.rankScore + 0.001;
@@ -1570,7 +1573,7 @@ function anyVersion(
   replaces: (version: { title: string; text: string }) => boolean,
 ): boolean {
   return replaces(textOf(newer)) ||
-    (newer.earlierVersions ?? []).some((version) => version.createdAt > (older.createdAt ?? Infinity) && replaces(version));
+    (newer.earlierVersions ?? []).some((version) => version.createdAt > writtenAt(older, Infinity) && replaces(version));
 }
 
 /**
@@ -1586,10 +1589,10 @@ function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], 
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
-    .sort((left, right) => (left.createdAt ?? now) - (right.createdAt ?? now));
+    .sort((left, right) => writtenAt(left, now) - writtenAt(right, now));
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
-      if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "") || !inOneProject(older, newer)) continue;
+      if (writtenAt(older, now) >= writtenAt(newer, now) || (older.channel ?? "") !== (newer.channel ?? "") || !inOneProject(older, newer)) continue;
       if (!anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
       if (newer.rankScore > older.rankScore || older.rankScore - newer.rankScore > gapLimit) continue;

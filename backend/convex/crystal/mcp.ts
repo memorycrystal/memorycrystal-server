@@ -47,6 +47,7 @@ import {
   isNonKnowledgeBaseMemoryVisibleInChannel,
   resolveKnowledgeBaseAgentId,
   MANAGEMENT_CHANNEL_SENTINEL,
+  moveKnowledgeBaseCounters,
 } from "./knowledgeBases";
 import { checkpointVisibleInChannel } from "./channelVisibility";
 import {
@@ -74,7 +75,7 @@ import {
 } from "./writeInput";
 import { buildMemoryHashInput, normalizeMemoryContentForHash } from "./contentHash";
 import { checkAndMergeNearDuplicate } from "./writeDedupe";
-import { localRecallTuning } from "./localEmbeddings";
+import { checkOllamaModelInstalled, localRecallTuning } from "./localEmbeddings";
 import {
   getMemoryEffectiveText,
   isCompactRecallEnabled,
@@ -428,7 +429,7 @@ export const findRelatedExistingForWrite = internalQuery({
       }),
     ]);
     const seen = new Set<string>();
-    const ranked: Array<{ memoryId: string; title: string; createdAt: number; lexicalScore: number; sameTitle: boolean }> = [];
+    const ranked: Array<{ memoryId: string; title: string; createdAt: number; contentAt: number; lexicalScore: number; sameTitle: boolean }> = [];
     const writeTitleKey = titleKey(args.title);
     for (const doc of [...titleHits, ...contentHits, ...recallTextHits]) {
       const memoryId = String(doc._id);
@@ -474,11 +475,12 @@ export const findRelatedExistingForWrite = internalQuery({
         memoryId,
         title: typeof doc.title === "string" ? doc.title : "",
         createdAt: typeof doc.createdAt === "number" ? doc.createdAt : 0,
+        contentAt: typeof doc.contentUpdatedAt === "number" ? doc.contentUpdatedAt : typeof doc.createdAt === "number" ? doc.createdAt : 0,
         lexicalScore,
         sameTitle,
       });
     }
-    ranked.sort((a, b) => Number(b.sameTitle) - Number(a.sameTitle) || b.lexicalScore - a.lexicalScore || b.createdAt - a.createdAt);
+    ranked.sort((a, b) => Number(b.sameTitle) - Number(a.sameTitle) || b.lexicalScore - a.lexicalScore || b.contentAt - a.contentAt);
     return ranked.slice(0, RELATED_EXISTING_LIMIT).map(({ memoryId, title, createdAt }) => ({
       memoryId,
       title: redactSecrets(title),
@@ -4928,6 +4930,8 @@ export const mcpWhoami = mcpHttpAction(async (ctx, request) => {
 
 // Retained bounded health endpoint. Detailed hygiene worklists were retired
 // with the maintenance plane; health must not rescan memory rows.
+const RECENT_EMBEDDING_MS = 60 * 60 * 1000;
+
 export const mcpHealth = mcpHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
@@ -4946,6 +4950,20 @@ export const mcpHealth = mcpHttpAction(async (ctx, request) => {
     planes: { capture: "not_probed", recall: "not_probed" },
     build,
   };
+  const wantsDeep = wantsDeepHealth(request.url, request.method === "POST" ? await readJsonObject(request) : undefined);
+  const embeddedAt = process.env.CRYSTAL_BACKEND === "local"
+    ? await ctx.runQuery(internal.crystal.localQueryEmbeddingCache.lastEmbeddingAt, { userId: auth.userId })
+    : null;
+  const installed = embeddedAt !== null && Date.now() - embeddedAt <= RECENT_EMBEDDING_MS ? { ok: true as const }
+    : process.env.CRYSTAL_BACKEND === "local" && !wantsDeep ? await checkOllamaModelInstalled() : null;
+  if (installed) {
+    body.readiness = installed.ok ? "ready" : "degraded";
+    body.checks = {
+      ...(body.checks as Record<string, unknown>),
+      embeddingProvider: installed.ok ? "passed" : "failed",
+      ...(installed.ok ? {} : { embeddingProviderReason: installed.reason }),
+    };
+  }
   if (isBenchmarkApiKey(auth.key)) {
     body.costLedger = await ctx.runQuery(
       internal.crystal.costBreaker.readTodayLedgerStatus,
@@ -4953,7 +4971,7 @@ export const mcpHealth = mcpHttpAction(async (ctx, request) => {
     );
   }
   // ILL-1176: opt-in deep mode. The default response above keeps its shape and cost.
-  if (!wantsDeepHealth(request.url, request.method === "POST" ? await readJsonObject(request) : undefined)) return json(body);
+  if (!wantsDeep) return json(body);
   const deepLimit = await ctx.runMutation(internal.crystal.mcp.checkDeepHealthRateLimit, { key: `health-deep:${auth.keyHash}` });
   if (!deepLimit.allowed) {
     return new Response(JSON.stringify({ error: "Rate limit exceeded." }), {
@@ -5589,6 +5607,7 @@ export const updateMemory = internalMutation({
     const patch: Record<string, unknown> = {};
     if (updates.title !== undefined) patch.title = updates.title;
     if (updates.content !== undefined) patch.content = updates.content;
+    if (contentChanged || titleChanged) patch.contentUpdatedAt = Date.now();
     if (updates.metadata !== undefined) {
       patch.metadata = preservedMetadataOrThrow(existing.metadata, updates.metadata);
     }
@@ -5654,6 +5673,7 @@ export const updateMemory = internalMutation({
     }
 
     await patchMemoryAndSyncCleanupProjection(ctx, existing, patch);
+    await moveKnowledgeBaseCounters(ctx, existing, { ...existing, content: updates.content ?? existing.content });
     if (updates.channel !== undefined && !refreshDerived) {
       await syncMemoryVectorRecallScope(ctx, memoryId);
     }
@@ -5827,6 +5847,8 @@ export const supersedeMemory = internalMutation({
       now,
       oldPatch,
     );
+    await moveKnowledgeBaseCounters(ctx, oldMemory, { ...oldMemory, archived: true }, now);
+    await moveKnowledgeBaseCounters(ctx, null, { knowledgeBaseId: oldMemory.knowledgeBaseId, archived: false, content: args.content }, now);
 
     await applyDashboardTotalsDelta(
       ctx,
@@ -6091,6 +6113,7 @@ export const archiveMemoryById = internalMutation({
       await deleteCleanupProjectionForMemory(ctx, memoryId);
       await deleteMemoryVector(ctx, memoryId);
       await ctx.db.delete(memoryId);
+      await moveKnowledgeBaseCounters(ctx, memory, null);
       await applyDashboardTotalsDelta(ctx, userId, {
         totalMemoriesDelta: -1,
         activeMemoriesDelta: wasArchived ? 0 : -1,
@@ -6116,6 +6139,7 @@ export const archiveMemoryById = internalMutation({
     );
 
     if (!wasAlreadyArchived) {
+      await moveKnowledgeBaseCounters(ctx, memory, { ...memory, archived: true }, archivedAt);
       await applyDashboardTotalsDelta(
         ctx,
         memory.userId,

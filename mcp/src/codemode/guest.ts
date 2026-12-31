@@ -298,7 +298,8 @@ export function finalizeGuestOutput(raw: unknown, limits: CodeModeLimits): CodeM
   const logs = (Array.isArray(frame.logs) ? frame.logs : []).slice(0, limits.maxLogLines).map((l) => String(l).slice(0, limits.maxLogLineChars));
   if (frame.ok !== true) return guestFailure(typeof frame.error === "string" ? frame.error : "Error: execution failed", limits, logs);
   if (frame.truncated === true) {
-    const preview = String(frame.preview ?? "").slice(0, limits.maxResultChars);
+    const cut = String(frame.preview ?? "").slice(0, limits.maxResultChars);
+    const preview = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
     return { ok: true, truncated: true, totalChars: Number(frame.totalChars) || 0, preview, logs };
   }
   if (typeof frame.valueJson !== "string" || frame.valueJson.length > limits.maxResultChars) {

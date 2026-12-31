@@ -195,7 +195,7 @@ export function buildCoverageDiagnostics(
   const otherCode = options.localTuning !== undefined && topLacksAskedCode(options.query ?? "", top, options.codeEvidence ?? memories);
   const roleBar = options.localTuning?.askedRoleVectorBar;
   const roleMissing = roleBar !== undefined && topVector < roleBar && askedRoleMissing(options.query ?? "", options.codeEvidence ?? memories);
-  const nameMissing = options.localTuning !== undefined && !options.skipAskedName && askedNameMissing(options.query ?? "", options.codeEvidence ?? memories);
+  const nameMissing = options.localTuning?.askedNames === true && !options.skipAskedName && askedNameMissing(options.query ?? "", options.codeEvidence ?? memories);
   const hasStrongMemory = Boolean(top) && !otherCode && !roleMissing && !nameMissing &&
     topRelevance >= RECALL_V2_CALIBRATION.strongThreshold &&
     (!requiresRequestedIdentifier || requestedIdentifierMatched) &&
