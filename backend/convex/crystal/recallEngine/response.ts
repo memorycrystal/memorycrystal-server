@@ -1,6 +1,6 @@
 import { localRecallTuning } from "../localEmbeddings";
 import { isSecretKeyName, REDACTED_VALUE, redactSecrets } from "../redactSecrets";
-import { buildCoverageDiagnostics, buildPromotionCandidates } from "../recallCoverage";
+import { buildCoverageDiagnostics, buildPromotionCandidates, missingQuestionTerms, type CoverageDiagnostics } from "../recallCoverage";
 import { finalizeRecallTimings } from "../recallTimings";
 import type { RecallRuntime } from "./types";
 import { RECALL_MODE_PRESETS } from "./presets";
@@ -196,27 +196,38 @@ export function recallFiltersApplied(state: RecallRuntime): string[] {
 /**
  * Coverage of the ranked memories. Without a strong result, a long list is mostly near misses, so a local profile may
  * return only the first few. A filter or a mode other than general lifts that limit, because the caller then wants what it
- * selects.
+ * selects, and so does a missing asked name, or an asked role found only further down, when that is the only reason the answer is weak.
  */
 function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any[], filtersApplied: string[]) {
   const localTuning = localRecallTuning();
-  const diagnose = (rows: any[]) => buildCoverageDiagnostics(rows, messageMatches, {
+  const diagnose = (rows: any[], lenient = false) => buildCoverageDiagnostics(rows, messageMatches, {
     recallIntent: state.request.recallIntent,
     requestedLimit: state.request.limit,
     query: state.request.query,
     localTuning,
+    codeEvidence: ranked,
+    lenient,
   });
   const coverage = diagnose(ranked);
   const limits = localTuning?.weakResultLimit;
   const mode = state.request.mode;
   const filtered = filtersApplied.some((name) => name !== "channel" && name !== "sessionKey") ||
     (mode !== "general" && Object.prototype.hasOwnProperty.call(RECALL_MODE_PRESETS, mode));
-  if (!limits || coverage.quality !== "weak" || filtered) return { memories: ranked, coverage };
+  if (!limits || coverage.quality !== "weak" || filtered || diagnose(ranked, true).quality === "strong") return withMissingTerms(state, { memories: ranked, coverage });
   const best = Math.max(0, ...ranked.filter((memory) => !memory.knowledgeBaseId).map((memory) => memory.score ?? 0));
   const limit = best >= limits.someFrom ? limits.some : limits.few;
   let own = 0;
   const memories = ranked.filter((memory) => memory.knowledgeBaseId || ++own <= limit);
-  return { memories, coverage: memories.length < ranked.length ? diagnose(memories) : coverage };
+  return withMissingTerms(state, { memories, coverage: memories.length < ranked.length ? diagnose(memories) : coverage });
+}
+
+function withMissingTerms(state: RecallRuntime, result: { memories: any[]; coverage: CoverageDiagnostics }) {
+  if (localRecallTuning()?.missingTerms !== true) return result;
+  const missingTerms = missingQuestionTerms(state.request.query ?? "", result.memories);
+  if (missingTerms.length === 0) return result;
+  const sentence = `Question words not found in these memories: ${missingTerms.map((term) => JSON.stringify(term)).join(", ")}. They may be worded differently, so check before you answer.`;
+  const note = result.coverage.note ? `${result.coverage.note.replace(/([^.!?\s])\s*$/, "$1.")} ${sentence}` : sentence;
+  return { memories: result.memories, coverage: { ...result.coverage, missingTerms, note } };
 }
 
 export const RECALL_CHANNEL_HINT =
@@ -237,14 +248,14 @@ export const CHANNEL_LESS_NOTICE =
  */
 export async function addChannelLessNotice(state: RecallRuntime, body: Record<string, any>): Promise<void> {
   const coverage = body.diagnostics?.coverage;
-  const { channel, hasKnowledgeBaseScope, agentPool, scopeToSession } = state.request;
+  const { channel, hasKnowledgeBaseScope, scopeToSession } = state.request;
   if (!channel?.includes(":") || !coverage || coverage.quality === "strong") return;
-  if (hasKnowledgeBaseScope || scopeToSession || (agentPool && agentPool !== "account")) return;
+  if (hasKnowledgeBaseScope || scopeToSession || state.agentLayer) return;
   const project = requestProjectIdentity(state.request);
   if (project.projectId || project.repoSlug) return;
   if (isRecallMemoryVisible(undefined, channel, { allowlist: recallRequestAllowlist() })) return;
   const sample = await state.ports.sampleChannelLessMemories?.().catch(() => []) ?? [];
-  if (sample.some((memory) => passesStoreCategoryTagFilters(memory, state.request))) coverage.note = [coverage.note, CHANNEL_LESS_NOTICE].filter(Boolean).join(" ");
+  if (sample.some((memory) => passesStoreCategoryTagFilters(memory, state.request))) coverage.note = [coverage.note?.replace(/([^.!?\s])\s*$/, "$1."), CHANNEL_LESS_NOTICE].filter(Boolean).join(" ");
 }
 
 export function buildRecallHttpBody(

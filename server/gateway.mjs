@@ -14,6 +14,8 @@ const KEEP_ALIVE_MS = 120_000;
 /** How much of a refused upload is still read, and for how long, so that the client gets to see the reason. */
 const DISCARD_BYTES = 100 * 1024 * 1024;
 const DISCARD_MS = 20_000;
+const REFUSAL_DISCARD_BYTES = 20 * 1024 * 1024;
+const REFUSAL_DISCARD_MS = 2_000;
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const MCP_METHODS = new Set(["POST"]);
 /** Answers hold private memories: no cache may keep one, and no browser may read one as a page. */
@@ -27,15 +29,17 @@ const MCP_API = new Set([
   "triggers", "turn", "update", "wake", "whoami",
 ].map((name) => `/api/mcp/${name}`));
 const API_TREES = ["/api/knowledge-bases", "/api/research"];
+const LOOPBACK_IN_TREES = /^\/api\/research\/artifacts\/(?:upload-url|[^/]+\/read)(?:\/|$)/;
 
 /** The MCP address, and two forms of it that apps and older setup instructions use. The bridge itself only knows `/mcp`. */
-const MCP_PATHS = new Set(["/mcp", "/mcp/", "/api/mcp"]);
+const MCP_PATHS = new Set(["/mcp", "/mcp/", "/api/mcp", "/api/mcp/"]);
 
 /** `"bridge"`, `"site"` or null. Only plain paths match: no escapes, empty segments or dot segments reach a backend. */
 export function routeFor(path) {
   if (!/^(\/[A-Za-z0-9_~:-][A-Za-z0-9_.~:-]*)+\/?$/.test(path)) return null;
   if (MCP_PATHS.has(path)) return "bridge";
   if (MCP_API.has(path) || path === "/api/memories") return "site";
+  if (LOOPBACK_IN_TREES.test(path)) return null;
   return API_TREES.some((tree) => path === tree || path.startsWith(`${tree}/`)) ? "site" : null;
 }
 
@@ -68,19 +72,33 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
   };
 
   // A web page that names this server cannot use the owner's key against it (DNS rebinding, MCP transport rules). MCP clients
-  // send no Origin. A browser may come from the public domain, from this machine at the gateway's own port, or from a listed origin.
+  // send no Origin. A browser may come from the public domain or a listed origin; without a public domain, also from this machine
+  // at the gateway's own port. The Origin must be written exactly as a browser writes it.
   const origins = new Set([...allowedOrigins, ...(publicDomain ? [`https://${publicDomain.toLowerCase()}`] : [])]);
-  const originAllowed = (origin, localPort) => {
-    const normalized = normalizeOrigin(origin);
-    return normalized !== null && (origins.has(normalized) ||
-      ["localhost", "127.0.0.1", "[::1]"].some((host) => normalized === `http://${host}:${localPort}`));
-  };
+  const originAllowed = (origin, localPort) => normalizeOrigin(origin) === origin && (origins.has(origin) ||
+    (!publicDomain && ["localhost", "127.0.0.1", "[::1]"].some((host) => origin === normalizeOrigin(`http://${host}:${localPort}`))));
 
   const server = createServer((req, res) => {
     // Set below for a browser on an allowed origin, so that it may read the MCP answer.
     let cors = {};
+    let draining = false;
+    const afterBody = (limitMs, limitBytes, then) => {
+      draining = true;
+      let done = false;
+      const finish = () => { if (!done) { done = true; clearTimeout(timer); then(); } };
+      const timer = setTimeout(finish, limitMs);
+      let dropped = 0;
+      req.on("data", (chunk) => { if ((dropped += chunk.length) > limitBytes) finish(); });
+      req.on("end", finish);
+      res.on("close", () => clearTimeout(timer));
+      req.resume();
+    };
     const send = (status, body, headers = {}) => {
       if (res.headersSent) return res.destroy();
+      const hasBody = Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"] !== undefined;
+      if (!draining && hasBody && !req.complete && req.listenerCount("data") === 0) {
+        return afterBody(REFUSAL_DISCARD_MS, REFUSAL_DISCARD_BYTES, () => send(status, body, headers));
+      }
       const text = typeof body === "string" ? body : JSON.stringify(body);
       // An unread request body is not worth receiving: answer and close.
       const close = req.complete || req.method === "GET" || req.method === "HEAD" ? {} : { connection: "close" };
@@ -93,18 +111,8 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
     const refuseBody = () => {
       refused = true; // from here on nothing else answers this request
       const error = `Request body is too large. The limit is ${Math.floor(maxBodyBytes[target] / MB)} MB.`;
-      let answered = false;
-      const answer = () => {
-        if (answered) return;
-        answered = true;
-        send(413, target === "bridge" ? { jsonrpc: "2.0", error: { code: -32600, message: error }, id: null } : { error });
-      };
-      const timer = setTimeout(answer, DISCARD_MS);
-      let dropped = 0;
-      req.on("data", (chunk) => { if ((dropped += chunk.length) > DISCARD_BYTES) answer(); });
-      req.on("end", answer);
-      res.on("close", () => clearTimeout(timer));
-      req.resume();
+      afterBody(DISCARD_MS, DISCARD_BYTES, () =>
+        send(413, target === "bridge" ? { jsonrpc: "2.0", error: { code: -32600, message: error }, id: null } : { error }));
     };
     const [path] = req.url.split("?", 1);
 
@@ -123,7 +131,7 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
       if (!originAllowed(req.headers.origin, req.socket.localPort)) {
         return send(403, { jsonrpc: "2.0", error: { code: -32000, message: "This Origin may not use the MCP address. The server owner can add it to MEMORY_CRYSTAL_ALLOWED_ORIGINS." }, id: null });
       }
-      cors = { "access-control-allow-origin": req.headers.origin, "access-control-expose-headers": "mcp-session-id, mcp-protocol-version", vary: "Origin" };
+      cors = { "access-control-allow-origin": normalizeOrigin(req.headers.origin), "access-control-expose-headers": "mcp-session-id, mcp-protocol-version", vary: "Origin" };
       // A browser asks first, without the key, whether it may send the key and a JSON body.
       if (req.method === "OPTIONS") {
         res.writeHead(204, {

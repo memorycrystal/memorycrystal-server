@@ -99,8 +99,12 @@ export type LocalRecallTuning = Readonly<{
   matchQueryPolarity?: true;
   /** A top result at or above this (scaled) vector score is "strong" even when it shares no words with the query. */
   strongVectorAlone?: number;
+  askedRoleVectorBar?: number;
   /** The most memories an unfiltered recall returns when no result is strong: `few`, or `some` when the best one scores `someFrom`. */
   weakResultLimit?: { few: number; some: number; someFrom: number };
+  askedNames?: true;
+  /** The coverage diagnostics name the question words that no returned memory holds. */
+  missingTerms?: true;
   /** A short memory of several sentences also gets a vector for each of them (memoryParts.ts). */
   sentenceParts?: true;
 }>;
@@ -142,7 +146,10 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   joinThousands: true,
   updateGapLimit: 0.25,
   matchQueryPolarity: true,
+  askedRoleVectorBar: 0.86,
   weakResultLimit: { few: 3, some: 5, someFrom: 0.5 },
+  askedNames: true,
+  missingTerms: true,
   sentenceParts: true,
 };
 
@@ -469,6 +476,40 @@ async function ollamaJson(url: string, init: RequestInit, signal: AbortSignal): 
 }
 
 const shortDigest = (digest: string) => digest.slice(0, 12);
+
+export async function checkOllamaModelInstalled(
+  env: ProfileEnv = process.env,
+  timeoutMs = 1000,
+): Promise<{ ok: true } | { ok: false; reason: string } | null> {
+  let profile: LocalEmbeddingProfile | null;
+  try {
+    profile = resolveLocalEmbeddingProfile(env);
+  } catch {
+    return { ok: false, reason: "The local embedding settings (CRYSTAL_EMBEDDING_PROFILE and CRYSTAL_OLLAMA_*) are invalid." };
+  }
+  if (profile?.kind !== "ollama") return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const answer = await ollamaJson(`${profile.baseUrl}/api/tags`, { method: "GET" }, controller.signal);
+    if (!answer.ok) {
+      return { ok: false, reason: answer.status ? `Ollama answered ${answer.status} when asked which models it has.` : controller.signal.aborted ? "Ollama did not answer within 1 second." : "Ollama could not be reached at the configured address." };
+    }
+    const models: any[] = Array.isArray(answer.payload?.models) ? answer.payload.models : [];
+    const entries = models.filter((entry) => [entry?.name, entry?.model].some((identity) => sameOllamaModel(identity, profile.model)));
+    if (entries.length === 0) return { ok: false, reason: `The embedding model ${profile.model} is not installed in Ollama.` };
+    if (profile.digest !== undefined) {
+      try {
+        assertPinnedDigest({ ...profile, digest: profile.digest }, answer.payload, "before");
+      } catch {
+        return { ok: false, reason: `Ollama does not list ${profile.model} as the version that CRYSTAL_OLLAMA_EMBEDDING_DIGEST pins.` };
+      }
+    }
+    return { ok: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Throws unless an /api/tags answer lists the profile's model and every entry naming it carries the pinned digest.

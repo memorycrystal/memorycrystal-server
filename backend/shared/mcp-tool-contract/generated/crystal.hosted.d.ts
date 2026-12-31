@@ -50,6 +50,8 @@ interface RecallResult {
   warnings?: unknown;
   /** Set when a call without channel found nothing: what it searched, and to repeat it with the chat's channel. */
   channelHint?: string;
+  /** How well the memories answer the query; the note says what to do when the answer is weak or none. */
+  diagnostics?: { coverage?: { quality: "strong" | "weak" | "none"; note?: string; missingTerms?: string[] } };
 }
 interface TraceResult {
   memory: { title: string; content: string; store: MemoryStore; category: MemoryCategory };
@@ -239,8 +241,8 @@ type CheckpointArgs = {
   /** Short name for the checkpoint. Required unless mode is list */ label?: string;
   /** Longer description */ description?: string;
   /** Memory ids included in the checkpoint */ memoryIds?: string[];
-  /** Session id to attach */ sessionId?: string;
-  /** Session key */ sessionKey?: string;
+  /** Alias of sessionKey */ sessionId?: string;
+  /** Session key stored on a new checkpoint as a label; it does not choose which memories are copied. With mode list, lists only checkpoints with this session key */ sessionKey?: string;
   /** Optional semantic summary; the backend currently ignores this field */ semanticSummary?: string;
   /** Checkpoint tags */ tags?: string[];
   /** Maximum checkpoints to list (min 1, max 100) */ limit?: number;
@@ -332,7 +334,7 @@ interface CrystalMethods {
 }
 type RecallArgs = {
   /** Search query (minLength 1) */ query: string;
-  /** Recall mode preset. 'decision' prioritizes decisions/lessons. 'project' pulls goals/workflows/facts. 'people' focuses on person memories. 'workflow' pulls procedural rules. 'conversation' pulls recent context. Default: 'general'. */ mode?: "general" | "decision" | "project" | "people" | "workflow" | "conversation";
+  /** Recall mode preset. A mode slightly prefers some categories in the ranking and leaves nothing out; use categories or stores to filter. 'decision': decisions, lessons, rules. 'project': goals, workflows, skills, decisions, facts. 'people': people, decisions, events. 'workflow': workflows, skills, rules, lessons. 'conversation': conversation and event context. Default: 'general'. */ mode?: "general" | "decision" | "project" | "people" | "workflow" | "conversation";
   /** Filter by memory stores */ stores?: ("sensory" | "episodic" | "semantic" | "procedural" | "prospective")[];
   /** Filter by categories */ categories?: ("decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation")[];
   /** Filter by tags */ tags?: string[];
@@ -349,7 +351,7 @@ type RecallArgs = {
   /** Opt-in. When true and a sessionKey is supplied, leave out memories that came from another session's messages. Memories saved directly, without a source message, are kept. Off by default. */ scopeToSession?: boolean;
 };
 interface CrystalMethods {
-  /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
+  /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. diagnostics.coverage.quality and missingTerms say how far to trust the answer. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
   recall(args: RecallArgs): Promise<RecallResult>;
 }
 type RecentArgs = {
@@ -382,7 +384,7 @@ type RememberArgs = {
   /** Repository slug for automatic project-store scoping */ repoSlug?: string;
 };
 interface CrystalMethods {
-  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
+  /** Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When a memory with the same title and text is already saved, that memory is returned with deduped: true instead of a second copy; spacing may differ, and so may a closing full stop on the title. A copy whose text differs only in a closing full stop is merged into the older memory shortly after the save. A change in case, punctuation, wording or number format is saved as its own memory. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate. Classic tool: crystal_remember. */
   remember(args: RememberArgs): Promise<RememberResult>;
 }
 type SearchMessagesArgs = {

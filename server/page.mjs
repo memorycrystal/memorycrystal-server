@@ -20,7 +20,9 @@ ${ready ? "" : '<meta http-equiv="refresh" content="5">'}<title>Memory Crystal</
 <section><h2>2. Connect your AI app</h2><p>Add a remote MCP server (streamable HTTP) with this address and header.</p>
 <pre><code>${origin}/mcp
 Authorization: Bearer YOUR_KEY</code></pre></section>
-<section><h2>Claude Code</h2><pre><code>claude mcp add --transport http memory-crystal ${origin}/mcp --header "Authorization: Bearer YOUR_KEY"</code></pre></section>
+<section><h2>Claude Code</h2><pre><code>printf 'Key: '; read -rs k; echo
+claude mcp add --transport http memory-crystal ${origin}/mcp --header "Authorization: Bearer $k"</code></pre>
+<p>The first line asks for the key without showing it, so it stays out of your shell history (bash and zsh). In PowerShell 7 on Windows, use <code>$k = Read-Host -MaskInput Key</code> instead.</p></section>
 </main></body></html>
 `;
 }

@@ -1,4 +1,5 @@
 import { readsAsUpdateOf } from "./factUpdates";
+import { turnFieldNotText, turnMessage } from "./turnCapture";
 import { wakeGuideLines } from "./wakeGuide";
 import { mainVectorText } from "./memoryParts";
 import { agentLayerValidator, agentLayerRefillEnabled, inAgentLayer } from "./recallEngine/agentLayer";
@@ -47,6 +48,7 @@ import {
   isNonKnowledgeBaseMemoryVisibleInChannel,
   resolveKnowledgeBaseAgentId,
   MANAGEMENT_CHANNEL_SENTINEL,
+  moveKnowledgeBaseCounters,
 } from "./knowledgeBases";
 import { checkpointVisibleInChannel } from "./channelVisibility";
 import {
@@ -68,13 +70,16 @@ import {
   memoryTextError,
   tagLimitError,
   tagList,
+  writeTagList,
+  confidenceInput,
+  ignoredInputWarnings,
   unknownKindErrors,
   type MemoryCategory,
   type MemoryStore,
 } from "./writeInput";
 import { buildMemoryHashInput, normalizeMemoryContentForHash } from "./contentHash";
 import { checkAndMergeNearDuplicate } from "./writeDedupe";
-import { localRecallTuning } from "./localEmbeddings";
+import { checkOllamaModelInstalled, localRecallTuning } from "./localEmbeddings";
 import {
   getMemoryEffectiveText,
   isCompactRecallEnabled,
@@ -126,7 +131,7 @@ import {
   createProxyReadDescriptor,
   resolveAssetStorageConfig,
 } from "./assetStorage";
-import { maskedOnReadWarning, redactSecrets } from "./redactSecrets";
+import { maskedOnReadWarning as maskedFieldsWarning, redactSecrets } from "./redactSecrets";
 import { findRedactedWriteConflicts, redactedWriteRefusal } from "./redactedWriteGuard";
 import {
   archiveMemoryAndSyncCleanupProjection,
@@ -428,7 +433,7 @@ export const findRelatedExistingForWrite = internalQuery({
       }),
     ]);
     const seen = new Set<string>();
-    const ranked: Array<{ memoryId: string; title: string; createdAt: number; lexicalScore: number; sameTitle: boolean }> = [];
+    const ranked: Array<{ memoryId: string; title: string; createdAt: number; contentAt: number; lexicalScore: number; sameTitle: boolean }> = [];
     const writeTitleKey = titleKey(args.title);
     for (const doc of [...titleHits, ...contentHits, ...recallTextHits]) {
       const memoryId = String(doc._id);
@@ -474,11 +479,12 @@ export const findRelatedExistingForWrite = internalQuery({
         memoryId,
         title: typeof doc.title === "string" ? doc.title : "",
         createdAt: typeof doc.createdAt === "number" ? doc.createdAt : 0,
+        contentAt: typeof doc.contentUpdatedAt === "number" ? doc.contentUpdatedAt : typeof doc.createdAt === "number" ? doc.createdAt : 0,
         lexicalScore,
         sameTitle,
       });
     }
-    ranked.sort((a, b) => Number(b.sameTitle) - Number(a.sameTitle) || b.lexicalScore - a.lexicalScore || b.createdAt - a.createdAt);
+    ranked.sort((a, b) => Number(b.sameTitle) - Number(a.sameTitle) || b.lexicalScore - a.lexicalScore || b.contentAt - a.contentAt);
     return ranked.slice(0, RELATED_EXISTING_LIMIT).map(({ memoryId, title, createdAt }) => ({
       memoryId,
       title: redactSecrets(title),
@@ -1337,7 +1343,7 @@ async function searchMessageMatches(
   // report hasMore exactly (true only if a further visible row exists within
   // the bound) instead of inferring it from a full page.
   const probeRows = classifyUnscoped ? 1 : 0;
-  const candidateDepth = classifyUnscoped
+  const candidateDepth = classifyUnscoped || options?.offset !== undefined
     ? Math.max(requestedLimit + offset + probeRows, 200)
     : requestedLimit + offset;
 
@@ -2271,8 +2277,9 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
   if (maskedWarning) warnings.push(maskedWarning);
   const sensoryCaptureModeRaw = body.sensoryCaptureMode;
   const sensoryCaptureMode = normalizeSensoryCaptureMode(sensoryCaptureModeRaw);
-  const rawTags = boundedTags(tagList(body.tags) ?? []);
+  const rawTags = boundedTags(writeTagList(body.tags) ?? []);
   if (tagLimitError(body.tags)) warnings.push(`${tagLimitError(body.tags)}; the rest was left out`);
+  warnings.push(...ignoredInputWarnings(body));
   const captureAgentId = normalizeAgentIdForMetadata(body.agentId);
   const { projectId, repoSlug } = await normalizeProjectContext(body.projectId, body.repoSlug);
   const metadata = metadataWithProjectContext(body.metadata, { agentId: captureAgentId, projectId, repoSlug });
@@ -2348,7 +2355,7 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
         ? body.actionTriggers.map(String)
         : [],
       channel: body.channel ? String(body.channel) : undefined,
-      confidence: optionalBoundedNumber(body.confidence, 0, 1),
+      confidence: optionalBoundedNumber(confidenceInput(body.confidence), 0, 1),
       valence: optionalBoundedNumber(body.valence, -1, 1),
       arousal: optionalBoundedNumber(body.arousal, 0, 1),
       sourceSnapshotId: body.sourceSnapshotId,
@@ -2456,7 +2463,7 @@ function buildMcpRecallPorts(
         agentId: args.agentId,
         channel: args.channel,
       }),
-    vectorSearch: (args) => fresh.ready().then(() =>
+    vectorSearch: (args) => fresh.ready().then((waiting) =>
       ctx.runAction(internal.crystal.semanticSearch.semanticSearch, {
         userId: args.userId,
         queryEmbedding: args.queryEmbedding,
@@ -2472,7 +2479,7 @@ function buildMcpRecallPorts(
         ...(args.agentLayer ? { agentLayer: args.agentLayer } : {}),
         ...(args.requestProjectId ? { requestProjectId: args.requestProjectId } : {}),
         ...(args.repoSlug ? { repoSlug: args.repoSlug } : {}),
-      })),
+      }).then((rows) => (waiting > 0 ? [...rows, { _filterDropReport: true, vectorsPending: waiting }] : rows))),
     searchAssets: async (args) => {
       try {
         const assetContexts = await ctx.runQuery(internal.crystal.assets.searchRecallableAssets, {
@@ -3529,7 +3536,7 @@ async function handleMcpUpdate(
         "metadata",
         typeof body?.metadata === "string" ? body.metadata : undefined,
       ],
-      ["tags", tagList(body?.tags)],
+      ["tags", writeTagList(body?.tags)],
       [
         "store",
         body?.store !== undefined ? normalizeStore(body.store) : undefined,
@@ -3540,7 +3547,7 @@ async function handleMcpUpdate(
           ? normalizeCategory(body.category)
           : undefined,
       ],
-      ["confidence", optionalFiniteNumber(body?.confidence)],
+      ["confidence", confidenceInput(body?.confidence)],
       ["strength", optionalFiniteNumber(body?.strength)],
       ["valence", optionalFiniteNumber(body?.valence)],
       ["arousal", optionalFiniteNumber(body?.arousal)],
@@ -3595,8 +3602,12 @@ async function handleMcpUpdate(
   const contentChanged =
     (typeof updates.title === "string" && updates.title !== memory.title) ||
     (typeof updates.content === "string" && updates.content !== memory.content);
+  const extraWarnings = [...(ifUnchanged ? [] : ignoredInputWarnings(body)), ...[maskedOnReadWarning(updates)].filter((w): w is string => !!w)];
+  const warned = result?.success && extraWarnings.length
+    ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), ...extraWarnings] }
+    : result;
   if (!result?.success || !contentChanged) {
-    return done(result);
+    return done(warned);
   }
 
   const contradictionCheck = await detectMcpWriteContradiction(ctx, {
@@ -3606,8 +3617,6 @@ async function handleMcpUpdate(
       typeof updates.channel === "string" ? updates.channel : memory.channel,
   });
 
-  const maskedWarning = maskedOnReadWarning(updates);
-  const warned = maskedWarning ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), maskedWarning] } : result;
   return done(withContradictionCheck(warned, contradictionCheck));
 }
 
@@ -3642,7 +3651,7 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
   if (!oldMemoryId) return json({ error: "oldMemoryId is required" }, 400);
   const inputError = memoryTextError(body) ?? unknownKindErrors(body)[0] ?? tagLimitError(body.tags);
   if (inputError) return json({ error: inputError }, 400);
-  const tags = tagList(body.tags);
+  const tags = writeTagList(body.tags);
   // Visibility scope: `scopeChannel` when present, else `channel` (ILL-319).
   // `channel` itself is the successor's stored channel (default: the old
   // memory's channel) below.
@@ -3697,7 +3706,7 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
       category: normalizeCategory(body.category ?? oldMemory.category),
       tags: tags ?? oldMemory.tags ?? [],
       metadata: typeof body.metadata === "string" ? body.metadata : oldMemory.metadata,
-      confidence: optionalFiniteNumber(body.confidence),
+      confidence: confidenceInput(body.confidence),
       strength: optionalFiniteNumber(body.strength),
       valence: optionalFiniteNumber(body.valence),
       arousal: optionalFiniteNumber(body.arousal),
@@ -3728,8 +3737,14 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
     excludeMemoryIds: [oldMemoryId],
   });
   const maskedWarning = maskedOnReadWarning(body);
-  return json(withContradictionCheck({ ...result, ...(maskedWarning ? { warnings: [maskedWarning] } : {}) }, contradictionCheck));
+  const warnings = [...ignoredInputWarnings(body), ...(maskedWarning ? [maskedWarning] : [])];
+  return json(withContradictionCheck({ ...result, ...(warnings.length ? { warnings } : {}) }, contradictionCheck));
 });
+
+function maskedOnReadWarning(fields: { title?: unknown; content?: unknown; tags?: unknown; metadata?: unknown }): string | undefined {
+  const { title, content, tags, metadata } = fields;
+  return maskedFieldsWarning(shapeMemoryForAgentRead({ title, content, tags, metadata }).redactedFields ?? []);
+}
 
 function sanitizeLastSessionSummary(
   summary: string | undefined | null,
@@ -4129,8 +4144,8 @@ export const mcpLog = mcpHttpAction(async (ctx, request) => {
         : "assistant";
   // Older clients send roles of their own, so the message is kept and the answer says how.
   const otherRole = body?.role !== undefined && body.role !== role;
-  if (body?.content && typeof body.content === "object") return json({ error: "content must be text" }, 400);
-  const content = String(body?.content ?? "").trim();
+  if (body?.content !== undefined && body?.content !== null && typeof body.content !== "string") return json({ error: "content must be text" }, 400);
+  const content = typeof body?.content === "string" && body.content.trim() ? body.content : "";
   if (!content) return json({ error: "content is required" }, 400);
 
   let storedText = content;
@@ -4232,10 +4247,12 @@ export const mcpTurn = mcpHttpAction(async (ctx, request) => {
   if (rateLimitResponse) return rateLimitResponse;
 
   const body = await readJsonObject(request);
+  const notText = turnFieldNotText(body);
+  if (notText) return json({ error: `${notText} must be text` }, 400);
   const sessionKey = normalizeTurnString(body?.sessionKey);
   const channel = normalizeTurnString(body?.channel);
-  const userMessage = normalizeTurnString(body?.userMessage);
-  const assistantMessage = normalizeTurnString(body?.assistantMessage);
+  const userMessage = turnMessage(body?.userMessage);
+  const assistantMessage = turnMessage(body?.assistantMessage);
   const turnId = normalizeTurnString(body?.turnId);
   const captureMode =
     body?.captureMode === "sync-test-only" ? "sync-test-only" : "async";
@@ -4865,6 +4882,8 @@ export const mcpStats = mcpHttpAction(async (ctx, request) => {
 
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
+  const bodyChannel = request.method === "POST" ? await readJsonObject(request).then((body) => body?.channel, () => undefined) : undefined;
+  const channelSent = (typeof bodyChannel === "string" && bodyChannel.trim()) || new URL(request.url).searchParams.get("channel")?.trim();
 
   const [stats, identity] = await Promise.all([
     ctx.runQuery(internal.crystal.mcp.getMemoryStoreStats, {
@@ -4889,6 +4908,9 @@ export const mcpStats = mcpHttpAction(async (ctx, request) => {
     },
     userId: identity.userId,
     email: identity.email,
+    ...(channelSent
+      ? { warnings: ["channel was ignored: the statistics are account-wide."] }
+      : {}),
   });
 });
 
@@ -4928,6 +4950,8 @@ export const mcpWhoami = mcpHttpAction(async (ctx, request) => {
 
 // Retained bounded health endpoint. Detailed hygiene worklists were retired
 // with the maintenance plane; health must not rescan memory rows.
+const RECENT_EMBEDDING_MS = 60 * 60 * 1000;
+
 export const mcpHealth = mcpHttpAction(async (ctx, request) => {
   const auth = await requireAuth(ctx, request);
   if (!auth) return json({ error: "Unauthorized" }, 401);
@@ -4946,6 +4970,20 @@ export const mcpHealth = mcpHttpAction(async (ctx, request) => {
     planes: { capture: "not_probed", recall: "not_probed" },
     build,
   };
+  const wantsDeep = wantsDeepHealth(request.url, request.method === "POST" ? await readJsonObject(request) : undefined);
+  const embeddedAt = process.env.CRYSTAL_BACKEND === "local"
+    ? await ctx.runQuery(internal.crystal.localQueryEmbeddingCache.lastEmbeddingAt, { userId: auth.userId })
+    : null;
+  const installed = embeddedAt !== null && Date.now() - embeddedAt <= RECENT_EMBEDDING_MS ? { ok: true as const }
+    : process.env.CRYSTAL_BACKEND === "local" && !wantsDeep ? await checkOllamaModelInstalled() : null;
+  if (installed) {
+    body.readiness = installed.ok ? "ready" : "degraded";
+    body.checks = {
+      ...(body.checks as Record<string, unknown>),
+      embeddingProvider: installed.ok ? "passed" : "failed",
+      ...(installed.ok ? {} : { embeddingProviderReason: installed.reason }),
+    };
+  }
   if (isBenchmarkApiKey(auth.key)) {
     body.costLedger = await ctx.runQuery(
       internal.crystal.costBreaker.readTodayLedgerStatus,
@@ -4953,7 +4991,7 @@ export const mcpHealth = mcpHttpAction(async (ctx, request) => {
     );
   }
   // ILL-1176: opt-in deep mode. The default response above keeps its shape and cost.
-  if (!wantsDeepHealth(request.url, request.method === "POST" ? await readJsonObject(request) : undefined)) return json(body);
+  if (!wantsDeep) return json(body);
   const deepLimit = await ctx.runMutation(internal.crystal.mcp.checkDeepHealthRateLimit, { key: `health-deep:${auth.keyHash}` });
   if (!deepLimit.allowed) {
     return new Response(JSON.stringify({ error: "Rate limit exceeded." }), {
@@ -5024,7 +5062,14 @@ export const mcpMemoryHealthRun = mcpHttpAction(async (ctx, request) => {
   const auth = await memoryHealthAuth(ctx, request);
   if (auth instanceof Response) return auth;
   const result = await ctx.runMutation(internal.crystal.memoryHealth.requestMemoryHealthRunForUser, { userId: auth.userId });
-  return json(result, result.ok ? 200 : result.code === "rate_limited" ? 429 : 409);
+  if (!result.ok && result.code === "rate_limited") {
+    const retryAfter = Math.max(1, Math.ceil((result.nextAllowedAt - Date.now()) / 1000));
+    return new Response(JSON.stringify({ ...result, error: `Memory health runs at most once an hour; try again in ${retryAfter} seconds` }), {
+      status: 429,
+      headers: { "content-type": "application/json; charset=utf-8", "retry-after": String(retryAfter) },
+    });
+  }
+  return json(result, result.ok ? 200 : 409);
 });
 
 export const mcpReflect = mcpHttpAction(async (ctx, request) => {
@@ -5589,6 +5634,7 @@ export const updateMemory = internalMutation({
     const patch: Record<string, unknown> = {};
     if (updates.title !== undefined) patch.title = updates.title;
     if (updates.content !== undefined) patch.content = updates.content;
+    if (contentChanged || titleChanged) patch.contentUpdatedAt = Date.now();
     if (updates.metadata !== undefined) {
       patch.metadata = preservedMetadataOrThrow(existing.metadata, updates.metadata);
     }
@@ -5654,6 +5700,7 @@ export const updateMemory = internalMutation({
     }
 
     await patchMemoryAndSyncCleanupProjection(ctx, existing, patch);
+    await moveKnowledgeBaseCounters(ctx, existing, { ...existing, content: updates.content ?? existing.content });
     if (updates.channel !== undefined && !refreshDerived) {
       await syncMemoryVectorRecallScope(ctx, memoryId);
     }
@@ -5713,12 +5760,13 @@ export const updateMemory = internalMutation({
     }
 
     if (existing.archived) {
+      const successor = existing.supersededByMemoryId && await ctx.db.get(existing.supersededByMemoryId) ? existing.supersededByMemoryId : undefined;
       return {
         success: true,
         memoryId,
         archived: true,
-        ...(existing.supersededByMemoryId ? { supersededByMemoryId: existing.supersededByMemoryId } : {}),
-        warnings: [`This memory is archived, so recall does not return it.${existing.supersededByMemoryId ? " Update supersededByMemoryId instead." : " Save a new memory to make this text findable."}`],
+        ...(successor ? { supersededByMemoryId: successor } : {}),
+        warnings: [`This memory is archived, so recall does not return it.${successor ? " Update supersededByMemoryId instead." : " Save a new memory to make this text findable."}`],
       };
     }
     return { success: true, memoryId };
@@ -5804,6 +5852,9 @@ export const supersedeMemory = internalMutation({
       sourceSnapshotId: oldMemory.sourceSnapshotId,
       knowledgeBaseId: oldMemory.knowledgeBaseId,
       scope: oldMemory.scope,
+      ...(oldMemory.dedupeKey !== undefined ? { dedupeKey: oldMemory.dedupeKey } : {}),
+      ...(oldMemory.chunkKind !== undefined ? { chunkKind: oldMemory.chunkKind } : {}),
+      ...(oldMemory.isKbParent !== undefined ? { isKbParent: oldMemory.isKbParent } : {}),
     });
 
     await deleteMemoryTriggerRows(ctx, args.oldMemoryId);
@@ -5827,6 +5878,8 @@ export const supersedeMemory = internalMutation({
       now,
       oldPatch,
     );
+    await moveKnowledgeBaseCounters(ctx, oldMemory, { ...oldMemory, archived: true }, now);
+    await moveKnowledgeBaseCounters(ctx, null, { knowledgeBaseId: oldMemory.knowledgeBaseId, archived: false, content: args.content }, now);
 
     await applyDashboardTotalsDelta(
       ctx,
@@ -6091,6 +6144,11 @@ export const archiveMemoryById = internalMutation({
       await deleteCleanupProjectionForMemory(ctx, memoryId);
       await deleteMemoryVector(ctx, memoryId);
       await ctx.db.delete(memoryId);
+      const predecessor = memory.supersedesMemoryId ? await ctx.db.get(memory.supersedesMemoryId) : null;
+      if (predecessor?.userId === userId && predecessor.supersededByMemoryId === memoryId) {
+        await ctx.db.patch(predecessor._id, { supersededByMemoryId: undefined });
+      }
+      await moveKnowledgeBaseCounters(ctx, memory, null);
       await applyDashboardTotalsDelta(ctx, userId, {
         totalMemoriesDelta: -1,
         activeMemoriesDelta: wasArchived ? 0 : -1,
@@ -6116,6 +6174,7 @@ export const archiveMemoryById = internalMutation({
     );
 
     if (!wasAlreadyArchived) {
+      await moveKnowledgeBaseCounters(ctx, memory, { ...memory, archived: true }, archivedAt);
       await applyDashboardTotalsDelta(
         ctx,
         memory.userId,

@@ -128,6 +128,16 @@ async function auditLog(
 
 const normalizeString = (value: unknown): string => String(value ?? "").trim();
 
+const TURN_TEXT_FIELDS = ["sessionKey", "channel", "turnId", "userMessage", "assistantMessage"] as const;
+
+/** The first turn field that is given but is not text. */
+export function turnFieldNotText(body: Record<string, unknown> | undefined): string | undefined {
+  return TURN_TEXT_FIELDS.find((field) => body?.[field] !== undefined && body?.[field] !== null && typeof body?.[field] !== "string");
+}
+
+/** A message as sent, or empty when it holds only spaces. */
+export const turnMessage = (value: unknown): string => (typeof value === "string" && value.trim() ? value : "");
+
 const normalizeObject = (value: unknown): Record<string, unknown> | undefined => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
@@ -259,11 +269,13 @@ export const turnCapture = conflictRetryingHttpAction(async (ctx, request) => {
   if (rateLimitResponse) return rateLimitResponse;
 
   const body = await readJsonObject(request);
+  const notText = turnFieldNotText(body);
+  if (notText) return json({ error: `${notText} must be text` }, 400);
   const sessionKey = normalizeString(body?.sessionKey);
   const channel = normalizeString(body?.channel);
   const turnId = normalizeString(body?.turnId);
-  const userMessage = normalizeString(body?.userMessage);
-  const assistantMessage = normalizeString(body?.assistantMessage);
+  const userMessage = turnMessage(body?.userMessage);
+  const assistantMessage = turnMessage(body?.assistantMessage);
   const captureMode =
     body?.captureMode === "sync-test-only" ? "sync-test-only" : "async";
 

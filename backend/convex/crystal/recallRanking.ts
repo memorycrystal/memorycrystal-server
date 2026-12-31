@@ -1,10 +1,12 @@
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
-import { replacesInRecall, newVersionByTitle } from "./factUpdates";
-import { analyzeQuery, scoreQueryMatch } from "./recallEngine/queryAnalysis";
+import { askedRecordOnlyIn, replacesInRecall, newVersionByTitle } from "./factUpdates";
+import { analyzeQuery, scoreQueryMatch, STOPWORDS } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
+import { getMemoryProjectKey } from "./recallEngine/sourceRole";
 import { joinThousands, scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
+import { identifierShape, identifiersIn } from "./recallIdentifiers";
 
 export type RecallRankingCandidate = {
   memoryId: string;
@@ -34,6 +36,7 @@ export type RecallRankingCandidate = {
   accessCount?: number;
   lastAccessedAt?: number;
   createdAt?: number;
+  contentUpdatedAt?: number;
   salienceScore?: number;
   channel?: string;
   /** Set by the memory visibility path when the candidate shares the request project. */
@@ -1278,8 +1281,9 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     for (const laneCandidates of topicCandidatesByLane) {
       for (let left = 0; left < laneCandidates.length; left += 1) {
         for (let right = left + 1; right < laneCandidates.length; right += 1) {
-          if (sameTopic(laneCandidates[left], laneCandidates[right]) && (tuning?.updateGapLimit === undefined ||
-            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], askedNumbers, now))) {
+          if (sameTopic(laneCandidates[left], laneCandidates[right]) &&
+            inOneProject(scored[laneCandidates[left].index], scored[laneCandidates[right].index]) && (tuning?.updateGapLimit === undefined ||
+            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], askedNumbers, options.query ?? "", now))) {
             union(laneCandidates[left].index, laneCandidates[right].index);
           }
         }
@@ -1295,7 +1299,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     for (const indices of clusters.values()) {
       if (indices.length < 2) continue;
       const chronological = [...indices].sort((left, right) =>
-        (scored[left].createdAt ?? now) - (scored[right].createdAt ?? now) ||
+        writtenAt(scored[left], now) - writtenAt(scored[right], now) ||
         scored[left].memoryId.localeCompare(scored[right].memoryId),
       );
       const newest = scored[chronological[chronological.length - 1]].memoryId;
@@ -1320,8 +1324,9 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
 
   if (tuning?.updateGapLimit !== undefined) {
     if (tuning.matchQueryPolarity) preferQueryPolarity(scored, options.query, tuning.updateGapLimit, now);
-    preferAskedNumbers(scored, askedNumbers, tuning.updateGapLimit, now);
-    if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now);
+    if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now, options.query ?? "");
+    preferAskedCodes(scored, options.query, tuning.updateGapLimit);
+    preferAskedIdentifiers(scored, options.query, tuning.updateGapLimit);
   }
 
   // The only ordering operation in recall v2. Subsequent filters preserve it.
@@ -1360,13 +1365,16 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
 /** How many of the best candidates are compared with each other to find updates. */
 const UPDATE_PAIR_LIMIT = 20;
 
+const writtenAt = (candidate: RecallRankingCandidate, fallback: number) => candidate.contentUpdatedAt ?? candidate.createdAt ?? fallback;
+
 const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title, text: candidate.topicText ?? candidate.content });
 
 /** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
 function versionsOfOneFact(
-  a: RecallRankingCandidate, b: RecallRankingCandidate, askedNumbers: readonly string[], now: number,
+  a: RecallRankingCandidate, b: RecallRankingCandidate, askedNumbers: readonly string[], query: string, now: number,
 ): boolean {
-  const [older, newer] = (a.createdAt ?? now) <= (b.createdAt ?? now) ? [a, b] : [b, a];
+  const [older, newer] = writtenAt(a, now) <= writtenAt(b, now) ? [a, b] : [b, a];
+  if (askedRecordOnlyIn(query, textOf(older), textOf(newer))) return false;
   // "Which kit has 17 fasteners?" chooses between the memories that say 17 and 71, unless one clearly updates the other.
   const byTitle = holdsAskedNumbers(a, askedNumbers) === holdsAskedNumbers(b, askedNumbers);
   return anyVersion(newer, older, (version) =>
@@ -1384,28 +1392,110 @@ function holdsAskedNumbers(candidate: RecallRankingCandidate, asked: readonly st
   return asked.every((number) => held.has(number));
 }
 
-/**
- * Two memories can say the same thing with other numbers: "carries 17 fasteners" and "carries 71 fasteners". Their
- * vectors hardly differ, so the one with the number in the question goes directly above the other. An update keeps its
- * place above the memory it replaces.
- */
-function preferAskedNumbers<T extends RecallRankingCandidate>(
-  scored: V2Scored<T>[], asked: readonly string[], gapLimit: number, now: number,
-): void {
-  if (asked.length === 0) return;
+const CODE_TOKEN = /[\p{L}\p{N}]+(?:[-./:,_][\p{L}\p{N}]+)*/gu;
+
+function codeTokens(text: string): string {
+  return joinThousands(text.normalize("NFKC")).toLowerCase();
+}
+
+function codesIn(text: string): Set<string> {
+  return new Set((codeTokens(text).match(CODE_TOKEN) ?? []).filter((token) => /\p{N}/u.test(token)));
+}
+
+type Token = { key: string; code: boolean; name: boolean };
+
+const UNMARKED: Readonly<Record<string, string>> = { ø: "o", ł: "l", đ: "d", ħ: "h", ı: "i", ß: "ss", æ: "ae", œ: "oe", þ: "th" };
+
+function folded(word: string): string {
+  return word.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[øłđħıßæœþ]/g, (letter) => UNMARKED[letter]);
+}
+
+function tokensOf(text: string): Token[] {
+  return (joinThousands(text.normalize("NFKC")).match(new RegExp(`${CODE_TOKEN.source}|[^\\s\\p{L}\\p{N}]`, "gu")) ?? [])
+    .map((token) => /\p{N}/u.test(token)
+      ? { key: token.toLowerCase(), code: true, name: /^\p{Lu}/u.test(token) }
+      : { key: folded(token), code: false, name: /^\p{Lu}/u.test(token) });
+}
+
+function nearTwins(left: Token[], right: Token[]): boolean {
+  if (left.length !== right.length) return false;
+  let other = 0;
+  for (const [index, token] of left.entries()) {
+    if (token.key === right[index].key || token.code && right[index].code || token.name && right[index].name) continue;
+    if (ORDER_WORDS.has(token.key) && ORDER_WORDS.has(right[index].key)) continue;
+    if (token.code || right[index].code || !/\p{L}/u.test(token.key) || !/\p{L}/u.test(right[index].key) || ++other > 1) return false;
+  }
+  return true;
+}
+
+const ORDER_WORDS = new Set(["before", "after", "with", "without", "above", "below", "first", "last"]);
+
+function inName(words: readonly string[], index: number, isName: (word: string) => boolean): boolean {
+  const name = (word: string | undefined) => word !== undefined && isName(word) && !STOPWORDS.has(folded(word));
+  return name(words[index]) || isName(words[index]) && (name(words[index - 1]) || name(words[index + 1]));
+}
+
+function askedNames(query: string): string[] {
+  return query.normalize("NFKC").split(/[.?!;:\n]+/).flatMap((clause) => {
+    const words = clause.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const capital = (word: string) => /^\p{Lu}/u.test(word) && !/\p{N}/u.test(word);
+    return words.flatMap((word, index) => index > 0 && inName(words, index, capital) ? [folded(word)] : []);
+  });
+}
+
+function preferAskedCodes<T extends RecallRankingCandidate>(scored: V2Scored<T>[], query: string, gapLimit: number): void {
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
-    .map((candidate) => ({ candidate, holds: holdsAskedNumbers(candidate, asked), words: wordsWithoutNumbers(candidate) }));
-  for (const exact of best.filter(({ holds }) => holds)) {
+    .map((candidate) => {
+      const all = tokensOf(`${candidate.title} ${candidate.topicText ?? candidate.content}`);
+      return {
+        candidate,
+        codes: new Set([...codesIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`), ...all.map((token) => token.key)]),
+        names: all.filter((token) => token.name && !token.code).map((token) => token.key),
+        pairs: new Set(all.flatMap((token, index) => token.name && all[index + 1]?.name ? [`${token.key} ${all[index + 1].key}`] : [])),
+        tokens: tokensOf(candidate.topicText ?? candidate.content),
+      };
+    });
+  const queryWords = tokensOf(query).filter((token) => !token.code).map((token) => token.key);
+  const candidateNames = new Set(best.flatMap((entry) => entry.names));
+  const namePairs = new Set(best.flatMap((entry) => [...entry.pairs]));
+  const named = queryWords.filter((word, index) => !STOPWORDS.has(word)
+    ? candidateNames.has(word)
+    : namePairs.has(`${word} ${queryWords[index + 1]}`) || namePairs.has(`${queryWords[index - 1]} ${word}`));
+  const order = queryWords.filter((word) => ORDER_WORDS.has(word));
+  const asked = [...new Set([...codesIn(query), ...askedNames(query), ...order, ...named])];
+  if (asked.length === 0) return;
+  const onlyIn = (one: (typeof best)[number], other: (typeof best)[number]) =>
+    asked.some((code) => one.codes.has(code) && !other.codes.has(code));
+  for (const exact of best) {
     for (const other of best) {
       const gap = other.candidate.rankScore - exact.candidate.rankScore;
-      if (other.holds || gap < 0 || gap > gapLimit || other.words !== exact.words) continue;
-      const [older, newer] = (exact.candidate.createdAt ?? now) <= (other.candidate.createdAt ?? now)
-        ? [exact.candidate, other.candidate] : [other.candidate, exact.candidate];
-      if (anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      if (other === exact || gap < 0 || gap > gapLimit || !nearTwins(other.tokens, exact.tokens)) continue;
+      if (!onlyIn(exact, other) || onlyIn(other, exact)) continue;
       exact.candidate.rankScore = other.candidate.rankScore + 0.001;
       exact.candidate.scoreValue = mapRecallRankScoreToClientScore(exact.candidate.rankScore);
+    }
+  }
+}
+
+function preferAskedIdentifiers<T extends RecallRankingCandidate>(scored: V2Scored<T>[], query: string, gapLimit: number): void {
+  const asked = new Set(identifiersIn(query));
+  if (asked.size !== 1) return;
+  const shapes = new Set([...asked].map(identifierShape));
+  const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
+    .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
+    .slice(0, UPDATE_PAIR_LIMIT)
+    .map((candidate) => ({ candidate, ids: identifiersIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`) }));
+  const holdsAsked = (ids: string[]) => ids.some((id) => asked.has(id));
+  for (const lower of best) {
+    if (!holdsAsked(lower.ids)) continue;
+    for (const upper of best) {
+      const gap = upper.candidate.rankScore - lower.candidate.rankScore;
+      if (upper === lower || gap < 0 || gap > gapLimit || holdsAsked(upper.ids)) continue;
+      if (!upper.ids.some((id) => shapes.has(identifierShape(id)))) continue;
+      lower.candidate.rankScore = upper.candidate.rankScore + 0.001;
+      lower.candidate.scoreValue = mapRecallRankScoreToClientScore(lower.candidate.rankScore);
     }
   }
 }
@@ -1419,12 +1509,17 @@ const NEGATION_WORDS = new Set([
 /** Articles: "not the" says nothing about which rule the question asks for. */
 const ARTICLES = new Set(["the", "a", "an", "de", "het", "een", "der", "die", "das", "le", "la", "les", "el", "los", "las", "il", "lo"]);
 
+const HELPER_VERBS = new Set(["do", "does", "did"]);
+
 /** The words of a text with "can't", "cannot" and "don't" spelled out, and whether any of them negates it. */
 function polarityOf(text: string): { negated: boolean; words: string[] } {
   const words = text.normalize("NFKC").toLowerCase().replace(/[’`]/g, "'")
     .replace(/\b(?:can't|cannot)\b/g, "can not").replace(/\bwon't\b/g, "will not").replace(/\bshan't\b/g, "shall not")
     .replace(/n't\b/g, " not").match(/[\p{L}\p{N}#]+/gu) ?? [];
-  return { negated: words.some((word) => NEGATION_WORDS.has(word)), words };
+  return {
+    negated: words.some((word) => NEGATION_WORDS.has(word)),
+    words: words.filter((word) => !HELPER_VERBS.has(word)).map((word) => (word.length > 3 ? word.replace(/(?:ed|s)$/, "") : word)),
+  };
 }
 
 /**
@@ -1438,7 +1533,7 @@ function polarityOf(text: string): { negated: boolean; words: string[] } {
 function queryPolarityFor(query: string, ruleWords: Set<string>): boolean | undefined {
   let best = 0;
   let polarity: boolean | undefined;
-  for (const clause of query.split(/[.?!;\n]+/)) {
+  for (const clause of joinThousands(query.normalize("NFKC")).replace(/\d+(?:[.:,]\d+)*/g, "#").split(/[.?!;\n]+/)) {
     const words = polarityOf(clause).words;
     const shared = new Set(words.filter((word) => ruleWords.has(word))).size;
     if (shared === 0 || shared < best) continue;
@@ -1481,9 +1576,9 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
       const [match, other] = first.negated === wanted ? [first, second] : [second, first];
       const gap = other.candidate.rankScore - match.candidate.rankScore;
       if (gap < 0 || gap > gapLimit) continue;
-      const [older, newer] = (match.candidate.createdAt ?? now) <= (other.candidate.createdAt ?? now)
+      const [older, newer] = writtenAt(match.candidate, now) <= writtenAt(other.candidate, now)
         ? [match.candidate, other.candidate] : [other.candidate, match.candidate];
-      if (anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      if (!askedRecordOnlyIn(query, textOf(older), textOf(newer)) && anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       match.candidate.rankScore = other.candidate.rankScore + 0.001;
       match.candidate.scoreValue = mapRecallRankScoreToClientScore(match.candidate.rankScore);
     }
@@ -1495,11 +1590,6 @@ function textWithoutNumbers(candidate: RecallRankingCandidate): string {
   return joinThousands((candidate.topicText ?? candidate.content).normalize("NFKC").toLowerCase()).replace(/\d+(?:[.:]\d+)*/g, "#");
 }
 
-/** The text with every number as "#": equal for two memories that differ only in their numbers. */
-function wordsWithoutNumbers(candidate: RecallRankingCandidate): string {
-  return textWithoutNumbers(candidate).match(/[\p{L}#]+/gu)?.join(" ") ?? "";
-}
-
 /** Tests the memory, and each earlier version of it that is newer than `older`. */
 function anyVersion(
   newer: RecallRankingCandidate,
@@ -1507,7 +1597,7 @@ function anyVersion(
   replaces: (version: { title: string; text: string }) => boolean,
 ): boolean {
   return replaces(textOf(newer)) ||
-    (newer.earlierVersions ?? []).some((version) => version.createdAt > (older.createdAt ?? Infinity) && replaces(version));
+    (newer.earlierVersions ?? []).some((version) => version.createdAt > writtenAt(older, Infinity) && replaces(version));
 }
 
 /**
@@ -1515,15 +1605,19 @@ function anyVersion(
  * repeats the older wording, so the older memory scores higher on its own. Only a close pair changes places; the mark does
  * not depend on the distance.
  */
-function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number): void {
+function inOneProject(left: RecallRankingCandidate, right: RecallRankingCandidate): boolean {
+  return getMemoryProjectKey(left) === getMemoryProjectKey(right);
+}
+
+function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number, query: string): void {
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
-    .sort((left, right) => (left.createdAt ?? now) - (right.createdAt ?? now));
+    .sort((left, right) => writtenAt(left, now) - writtenAt(right, now));
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
-      if ((older.createdAt ?? now) >= (newer.createdAt ?? now) || (older.channel ?? "") !== (newer.channel ?? "")) continue;
-      if (!anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      if (writtenAt(older, now) >= writtenAt(newer, now) || (older.channel ?? "") !== (newer.channel ?? "") || !inOneProject(older, newer)) continue;
+      if (askedRecordOnlyIn(query, textOf(older), textOf(newer)) || !anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
       if (newer.rankScore > older.rankScore || older.rankScore - newer.rankScore > gapLimit) continue;
       newer.rankScore = older.rankScore + 0.001;

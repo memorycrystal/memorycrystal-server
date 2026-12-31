@@ -4,14 +4,26 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
+import { catalogueTerms, formatCatalogueSearch, searchCatalogue, type CatalogueMethod, type ToolCatalogue } from "../contract/codeModeCatalogue.js";
 import { CODE_MODE_RESULT_SCHEMAS, MCP_TOOLS, toolInputSchema, type ToolRoute } from "../contract/toolContract.js";
+import { normalizeCode } from "./guest.js";
 import { createCodeModeRunner, DEFAULT_LIMITS, type CodeModeLimits, type CodeModeResult, type CodeModeRunner } from "./runner.js";
 
 export type ToolMode = "classic" | "hybrid";
 
 /** Classic tools a hybrid server still lists and accepts by name. Every other classic name is unknown. */
 export const HYBRID_CLASSIC_TOOLS: readonly string[] = Object.freeze(["crystal_recall", "crystal_remember"]);
+
+/** What initialize tells a client about this server, one text per tool mode. */
+export const SERVER_INSTRUCTIONS: Readonly<Record<ToolMode, string>> = Object.freeze({
+  classic: "Call crystal_recall before you answer anything that may rest on earlier work, decisions or preferences, and crystal_remember when a decision, lesson, fact or rule is worth keeping. "
+    + "In a recall answer, diagnostics.coverage.quality and missingTerms say how far to trust it: when it is weak or names missing question words, read the memories before you rely on them. "
+    + "Checkpoints, knowledge bases, message search and the other tools cover the rest.",
+  hybrid: "Call crystal_recall before you answer anything that may rest on earlier work, decisions or preferences, and crystal_remember when a decision, lesson, fact or rule is worth keeping. "
+    + "In a recall answer, diagnostics.coverage.quality and missingTerms say how far to trust it: when it is weak or names missing question words, read the memories before you rely on them. "
+    + "Everything else, such as knowledge bases and message search, is reached through search, to find a method, and execute, to call it. "
+    + "Changing or deleting a saved memory or knowledge base is not: that needs the REST API or a server in classic mode.",
+});
 
 /** Unset, empty or "classic" is classic; "hybrid" is hybrid; anything else is a configuration error. */
 export function resolveToolMode(value: string | undefined = process.env.CRYSTAL_TOOL_MODE): ToolMode {
@@ -93,6 +105,36 @@ function offeredEntry(entry: CatalogueMethod, methodOf: ReadonlyMap<string, stri
 /** Words that ask for a method execute never offers. */
 const CHANGES_EXISTING = /\b(?:update|edit|correct|change|changing|modify|fix|rename|supersede|replace|forget|delete|remove|archive|empty|import)/i;
 const CLASSIC_ONLY_NOTE = "// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+const ROUTE_ASKS: Readonly<Record<string, { knowledgeBase: boolean; verbs: readonly string[] }>> = {
+  crystal_forget: { knowledgeBase: false, verbs: ["forget", "delete", "remove", "erase", "archive"] },
+  crystal_update: { knowledgeBase: false, verbs: ["update", "edit", "correct", "change", "modify", "fix", "rename"] },
+  crystal_supersede: { knowledgeBase: false, verbs: ["supersede", "replace"] },
+  crystal_empty_knowledge_base: { knowledgeBase: true, verbs: ["empty", "clear", "wipe", "delete", "remove", "erase"] },
+  crystal_delete_knowledge_base: { knowledgeBase: true, verbs: ["delete", "remove", "erase"] },
+  crystal_import_knowledge: { knowledgeBase: true, verbs: ["import"] },
+  crystal_set_knowledge_base_access: { knowledgeBase: true, verbs: ["share", "unshare", "grant", "revoke", "assign", "unassign", "set", "change", "give"] },
+};
+const OTHER_THINGS = /\b(?:checkpoints?|messages?|sessions?|conversations?|files?|assets?|collections?|snapshots?|chats?|channels?|projects?|tags?|goals?|triggers?)\b/i;
+const WHOLE_BASE = /^(?:delete|empty|clear|wipe|remove|erase) (?:(everything (?:in|from)|all of) )?(?:(?:my|the|our|this) )?(?:knowledge base|kb)[.!?]?$/;
+const verbStem = (word: string) => word.replace(/(?:ing|ed|es|s|e|d)$/, "");
+
+function routeNotes(leftOut: readonly string[], query: string): string {
+  const line = (tool: string) => `// ${tool} (classic tool mode only): ${MCP_TOOLS[tool].route.method} ${MCP_TOOLS[tool].route.path} does the same over REST with this server's key.\n`;
+  const named = leftOut.filter((tool) => new RegExp(`\\b${tool}\\b`).test(query));
+  if (named.length > 0) return named.map(line).join("");
+  const words = catalogueTerms(query);
+  const text = words.join(" ");
+  const knowledgeBase = /\b(?:knowledge|kb\d*)\b/.test(text);
+  if ((knowledgeBase && /\bmemor(?:y|ies)\b/.test(text)) || OTHER_THINGS.test(text)) return "";
+  const stems = words.map(verbStem);
+  const asks = (verb: string) => stems.some((stem) => stem === verbStem(verb) || (verbStem(verb).length >= 5 && stem.startsWith(verbStem(verb))));
+  const asked = leftOut.filter((tool) => ROUTE_ASKS[tool]?.knowledgeBase === knowledgeBase && ROUTE_ASKS[tool].verbs.some(asks));
+  if (knowledgeBase && /\b(?:agents?|access|permissions?)\b/.test(text)) return asked.length > 0 ? line("crystal_set_knowledge_base_access") : "";
+  const split = query.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  const whole = WHOLE_BASE.exec(split.trim().toLowerCase().replace(/\s+/g, " "));
+  const destructive = (tool: string) => tool === "crystal_empty_knowledge_base" || tool === "crystal_delete_knowledge_base";
+  return asked.filter((tool) => !destructive(tool) || whole !== null && (whole[1] === undefined || tool === "crystal_empty_knowledge_base")).map(line).join("");
+}
 
 // The execute host call in progress: its abort signal and the tool whose routes it may request.
 const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; tool: string }>();
@@ -100,7 +142,7 @@ const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; tool: string }>();
 /** Query keys a tool's own route accepts. Every other route is requested without a query. */
 const ROUTE_QUERY_KEYS: Readonly<Record<string, readonly string[]>> = {
   crystal_stats: ["channel"],
-  crystal_list_knowledge_bases: ["includeInactive", "scope", "agentId"],
+  crystal_list_knowledge_bases: ["includeInactive", "scope", "agentId", "name"],
   crystal_list_knowledge_base_memories: ["limit", "cursor"],
 };
 /** Tools that may also list knowledge bases, to resolve knowledgeBaseName to an id. */
@@ -210,6 +252,7 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
   const methods = catalogue.methods.filter((entry) =>
     Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool));
   const methodOf = new Map(methods.map((entry) => [entry.tool, entry.method]));
+  const leftOut = Object.keys(MCP_TOOLS).filter((tool) => !methodOf.has(tool) && !HYBRID_CLASSIC_TOOLS.includes(tool));
   const offered: ToolCatalogue = { ...catalogue, methods: methods.map((entry) => offeredEntry(entry, methodOf)) };
   const toolByMethod = new Map(offered.methods.map((entry) => [entry.method, entry.tool]));
   const results = new Map(offered.methods.map((entry) => [entry.tool, resultSchema(entry.signature)!]));
@@ -250,7 +293,8 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
       if (!parsed.success) return toolError(`Invalid search arguments: ${describeIssues(parsed.error)}`);
       const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
       // The note comes first: the methods below it only resemble what was asked for.
-      const note = result.mode === "keyword" && CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " ")) ? `${CLASSIC_ONLY_NOTE}\n` : "";
+      const routes = result.mode === "keyword" ? routeNotes(leftOut, parsed.data.query) : "";
+      const note = result.mode === "keyword" && (routes || CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " "))) ? `${CLASSIC_ONLY_NOTE}\n${routes}` : "";
       return { content: [{ type: "text", text: note + formatCatalogueSearch(result) }] };
     },
 
@@ -280,20 +324,31 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
         limits,
         signal,
       });
-      return executeResult(result, redact);
+      return executeResult(result, redact, parsed.data.code);
     },
   };
 }
 
 /** Compact JSON for a result; never the stats, which ILL-1626 measures separately. Error strings are redacted one by one. */
-function executeResult(result: CodeModeResult, redact: (text: string) => string): CallToolResult {
+function executeResult(result: CodeModeResult, redact: (text: string) => string, code: string): CallToolResult {
   if (!result.ok) {
     const logs = result.logs.length > 0 ? { logs: result.logs.map(redact) } : {};
     return toolError(JSON.stringify({ error: result.code, message: redact(result.error), ...logs }));
   }
   const logs = result.logs.length > 0 ? { logs: result.logs } : {};
   if ("truncated" in result) {
-    return { content: [{ type: "text", text: JSON.stringify({ truncated: true, totalChars: result.totalChars, preview: result.preview, ...logs }) }] };
+    return { content: [{ type: "text", text: JSON.stringify({ truncated: true, totalChars: result.totalChars, preview: result.preview, ...logs, hint: TRUNCATED_HINT }) }] };
   }
-  return { content: [{ type: "text", text: JSON.stringify({ result: result.value ?? null, ...logs }) }] };
+  const hint = result.bodyWithoutValue && !hasReturn(code) ? { hint: MISSING_RETURN_HINT } : {};
+  return { content: [{ type: "text", text: JSON.stringify({ result: result.value ?? null, ...logs, ...hint }) }] };
+}
+
+const TRUNCATED_HINT = "Only the start of the value came back: it is longer than the result limit. Return a long text in slices, such as return (await crystal.getMemory({ memoryId })).memory.content.slice(0, 20000), then slice(20000, 40000) in the next call.";
+
+const MISSING_RETURN_HINT = "The code has no return, so the value of its last line was not sent back. Put return before it.";
+
+const STRINGS_AND_COMMENTS = /(["'`])(?:\\[\s\S]|(?!\1)[^\\])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+
+function hasReturn(code: string): boolean {
+  return /\breturn\b/.test(normalizeCode(code).replace(STRINGS_AND_COMMENTS, (match) => (match.startsWith("/") ? "" : '""')));
 }

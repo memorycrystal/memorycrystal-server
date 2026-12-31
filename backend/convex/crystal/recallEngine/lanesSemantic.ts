@@ -89,6 +89,17 @@ export async function markSemanticFailure(state: RecallRuntime, err: unknown): P
   });
 }
 
+function markPendingVectors(state: RecallRuntime, rows: ReadonlyArray<{ _filterDropReport?: boolean; vectorsPending?: number } | null | undefined>): void {
+  const waiting = rows.find((row) => row?._filterDropReport && typeof row.vectorsPending === "number")?.vectorsPending ?? 0;
+  if (waiting <= 0) return;
+  state.degradation.mark({
+    code: "vectors_pending",
+    message: `${waiting === 1 ? "A memory saved a moment ago is" : `${waiting} memories saved a moment ago are`} not searchable yet and may be missing; recall again in a minute.`,
+    recoverable: true,
+    affectedStage: "vector",
+  });
+}
+
 export async function embedAndSearch(state: RecallRuntime, parallel: ParallelRecall): Promise<void> {
   if (state.reach.degraded) markVectorReduced(state);
   const queryEmbedding = await resolveQueryEmbedding(state);
@@ -134,6 +145,7 @@ export async function embedAndSearch(state: RecallRuntime, parallel: ParallelRec
       ...(repoSlug ? { repoSlug } : {}),
     }),
   );
+  markPendingVectors(state, raw);
   let crossProjectDrops = 0;
   let refillFailed = false;
   const memories: any[] = [];

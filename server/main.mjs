@@ -146,8 +146,7 @@ async function start(config, state) {
     runtimeEnv: {
       // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
       CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic",
-      // Only finds candidates: distinctFacts.ts then demands the same words. This model scores a short note at 0.86
-      // against itself without "the" and "is", which the default of 0.95 never looks at.
+      // Only finds candidates: sameMemory.ts then demands the same title and text.
       MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD: "0.8",
     },
   });

@@ -57,7 +57,7 @@
     "crystal_update": "overwrites a memory in place with no recoverable copy"
   },
   "keywords": {
-    "crystal_checkpoint": "snapshot milestone save",
+    "crystal_checkpoint": "snapshot milestone",
     "crystal_get_memory": "read open full whole",
     "crystal_health": "status alive ping running",
     "crystal_recall": "find lookup look search remember question answer",
