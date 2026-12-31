@@ -2,6 +2,7 @@
 // Extracted from mcp.ts to make testable
 
 import type { LocalRecallTuning } from "./localEmbeddings";
+import { identifierShape, identifiersIn } from "./recallIdentifiers";
 import { RECALL_V2_CALIBRATION, computeRelevance, PROMOTION_MESSAGE_SCORE } from "./recallRanking";
 import { analyzeQuery, STOPWORDS } from "./recallEngine/queryAnalysis";
 import type { RecallIntent } from "./recallRanking";
@@ -80,16 +81,11 @@ export function firstNameTokensFromPersonTitles(
   return [...names];
 }
 
-const CODE = /(?<![\p{L}\p{N}_./:,-])\p{Lu}+-\p{N}+(?![\p{L}\p{N}_]|[-./:,][\p{L}\p{N}])/gu;
-const DASHES = /[\p{Pd}\u2212]/gu;
-const codesNamed = (text: string): string[] => text.normalize("NFKC").replace(DASHES, "-").toUpperCase().match(CODE) ?? [];
-const codePrefix = (code: string) => code.slice(0, code.indexOf("-"));
-
 function topLacksAskedCode(query: string, top: MemoryHit | undefined, memories: MemoryHit[]): boolean {
-  const named = (memory: MemoryHit) => codesNamed(`${memory.title ?? ""} ${memory.content ?? ""}`);
-  const prefixes = new Set(memories.flatMap(named).map(codePrefix));
+  const named = (memory: MemoryHit) => identifiersIn(`${memory.title ?? ""} ${memory.content ?? ""}`);
+  const shapes = new Set(memories.flatMap(named).map(identifierShape));
   const inTop = new Set(top ? named(top) : []);
-  return codesNamed(query).some((code) => prefixes.has(codePrefix(code)) && !inTop.has(code));
+  return identifiersIn(query).some((code) => shapes.has(identifierShape(code)) && !inTop.has(code));
 }
 
 const ASKED_ROLE = /\bwho(?:'s|’s|\s+is|\s+are|\s+was|\s+were)\s+(?:the|our|my|their|your)\s+((?:[\p{Ll}-]+\s+){0,2}?[\p{Ll}-]+?)(?=\s+(?:of|for|at|in|on|to|with|behind|that|who)\b|\s*[?.!]|\s*$)/u;
@@ -163,7 +159,7 @@ export function buildCoverageDiagnostics(
     /** The local model's recall tuning; absent on hosted deployments. */
     localTuning?: LocalRecallTuning;
     codeEvidence?: MemoryHit[];
-    skipAskedName?: boolean;
+    lenient?: boolean;
   }
 ): CoverageDiagnostics {
   const memoryRelevanceMax =
@@ -194,8 +190,8 @@ export function buildCoverageDiagnostics(
   const requestedIdentifierMatched = Boolean(top?.requestedPrTicketMatch ?? top?.rankingSignals?.requestedPrTicketMatch);
   const otherCode = options.localTuning !== undefined && topLacksAskedCode(options.query ?? "", top, options.codeEvidence ?? memories);
   const roleBar = options.localTuning?.askedRoleVectorBar;
-  const roleMissing = roleBar !== undefined && topVector < roleBar && askedRoleMissing(options.query ?? "", options.codeEvidence ?? memories);
-  const nameMissing = options.localTuning?.askedNames === true && !options.skipAskedName && askedNameMissing(options.query ?? "", options.codeEvidence ?? memories);
+  const roleMissing = roleBar !== undefined && topVector < roleBar && askedRoleMissing(options.query ?? "", (options.codeEvidence ?? memories).slice(0, options.lenient ? undefined : 3));
+  const nameMissing = options.localTuning?.askedNames === true && !options.lenient && askedNameMissing(options.query ?? "", options.codeEvidence ?? memories);
   const hasStrongMemory = Boolean(top) && !otherCode && !roleMissing && !nameMissing &&
     topRelevance >= RECALL_V2_CALIBRATION.strongThreshold &&
     (!requiresRequestedIdentifier || requestedIdentifierMatched) &&

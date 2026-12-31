@@ -99,13 +99,32 @@ export function redactRecallMessageText(text: string | undefined): string {
   return SECRET_PATTERNS.reduce((current, [pattern, replacement]) => current.replace(pattern, replacement), normalizedText);
 }
 
-/** Trim one recalled message to the shared hosted shape and bounded excerpt. */
-export function trimRecallMessage(message: any, contentMax = RECALL_MESSAGE_CONTENT_MAX) {
-  const limited = applyRecallContentLimit(redactRecallMessageText(message.content), contentMax);
+/**
+ * A redacted message cut to `max` characters. When the first query word it holds lies past the cut, the excerpt is centred on
+ * that word instead of the start, with "…" on each cut side.
+ */
+export function messageExcerpt(text: string | undefined, max: number, query?: string): string {
+  const redacted = redactRecallMessageText(text);
+  const chars = [...redacted];
+  if (chars.length <= max) return redacted;
+  const words = (query ?? "").normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const telling = words.filter((word) => word.length >= 4 || /\p{N}/u.test(word));
+  const pool = (telling.length > 0 ? telling : words).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const found = pool.length > 0 ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${pool.join("|")})`, "iu").exec(redacted) : null;
+  const at = found ? [...redacted.slice(0, found.index)].length : -1;
+  const length = found ? [...found[0]].length : 0;
+  if (at < 0 || at + length <= max) return `${chars.slice(0, max).join("")}…`;
+  const end = Math.min(chars.length, at + length + Math.floor((max - length) / 2));
+  const start = Math.max(0, end - max);
+  return `${start > 0 ? "…" : ""}${chars.slice(start, start + max).join("")}${start + max < chars.length ? "…" : ""}`;
+}
+
+/** Trim one recalled message to the shared hosted shape and bounded excerpt, centred on the query when it is given. */
+export function trimRecallMessage(message: any, contentMax = RECALL_MESSAGE_CONTENT_MAX, query?: string) {
   return {
     messageId: message.messageId ?? message._id,
     role: message.role,
-    content: limited.truncated ? `${limited.content}…` : limited.content,
+    content: messageExcerpt(message.content, contentMax, query),
     channel: message.channel,
     sessionKey: message.sessionKey,
     timestamp: message.timestamp,
@@ -151,6 +170,16 @@ export function ambiguousNameMessage(matches: Array<{ _id: string; scope?: strin
     return kb._id + (notes.length ? ` (${notes.join(", ")})` : "");
   });
   return `Ambiguous name: ${matches.length} knowledge bases have it. Use knowledgeBaseId with one of: ${listed.join(", ")}`;
+}
+
+/** The base a name picks: the only active one with that name, else the only archived one. Several in either case are ambiguous. */
+export function pickKnowledgeBaseByName<T extends { _id: string; name?: unknown; scope?: string; isActive?: boolean }>(bases: T[], name: string): T | undefined {
+  const wanted = name.trim().toLowerCase();
+  const matches = bases.filter((kb) => typeof kb?.name === "string" && kb.name.trim().toLowerCase() === wanted);
+  const active = matches.filter((kb) => kb.isActive !== false);
+  const pool = active.length > 0 ? active : matches;
+  if (pool.length > 1) throw new Error(ambiguousNameMessage(pool));
+  return pool[0];
 }
 
 /** What the knowledge-base tools answer: bases without their owner's account id, and hits without the ranking internals. */
@@ -206,7 +235,7 @@ export const crystal_recall: ToolContract = {
   input: {
     query: z.string().min(1).describe("Search query"),
     mode: z.enum(recallModes).optional().describe(
-      "Recall mode preset. 'decision' prioritizes decisions/lessons. 'project' pulls goals/workflows/facts. 'people' focuses on person memories. 'workflow' pulls procedural rules. 'conversation' pulls recent context. Default: 'general'.",
+      "Recall mode preset. A mode slightly prefers some categories in the ranking and leaves nothing out; use categories or stores to filter. 'decision': decisions, lessons, rules. 'project': goals, workflows, skills, decisions, facts. 'people': people, decisions, events. 'workflow': workflows, skills, rules, lessons. 'conversation': conversation and event context. Default: 'general'.",
     ),
     stores: z.array(z.enum(memoryStores)).optional().describe("Filter by memory stores"),
     categories: z.array(z.enum(memoryCategories)).optional().describe("Filter by categories"),
@@ -430,8 +459,8 @@ export const crystal_checkpoint: ToolContract = {
     label: z.string().optional().describe("Short name for the checkpoint. Required unless mode is list"),
     description: z.string().optional().describe("Longer description"),
     memoryIds: z.array(z.string()).optional().describe("Memory ids included in the checkpoint"),
-    sessionId: z.string().optional().describe("Session id to attach"),
-    sessionKey: z.string().optional().describe("Session key"),
+    sessionId: z.string().optional().describe("Alias of sessionKey"),
+    sessionKey: z.string().optional().describe("Session key stored on a new checkpoint as a label; it does not choose which memories are copied. With mode list, lists only checkpoints with this session key"),
     semanticSummary: z.string().optional().describe("Optional semantic summary; the backend currently ignores this field"),
     tags: z.array(z.string()).optional().describe("Checkpoint tags"),
     limit: z.number().int().min(1).max(100).optional().describe("Maximum checkpoints to list"),

@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
-import { ambiguousNameMessage, channelHintOf, MCP_TOOLS, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
+import { channelHintOf, MCP_TOOLS, pickKnowledgeBaseByName, trimRecallMessage, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
@@ -355,7 +355,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         body: { query, limit, channel, sessionKey, sinceMs, fromMs, toMs, startDate, endDate, offset },
       }), "message", "messages");
       return toTextResult({
-        messages: (raw.messages ?? []).map((m: any) => trimMessage(m, 300)),
+        messages: (raw.messages ?? []).map((m: any) => trimRecallMessage(m, 300, query)),
         // Without it a caller cannot tell a full answer from the first page.
         ...(raw.pagination ? { pagination: raw.pagination } : {}),
         ...channelHintOf(raw),
@@ -645,10 +645,9 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     const result = requireLists(await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string; scope?: string; isActive?: boolean }> }>({
       method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId }), apiKey,
     }), "knowledge base", "knowledgeBases");
-    const matches = (result.knowledgeBases ?? []).filter(kb => kb.name.trim().toLowerCase() === name.trim().toLowerCase());
-    if (matches.length > 1) throw new Error(ambiguousNameMessage(matches));
-    if (matches.length === 0) throw new Error("Knowledge base not found");
-    return matches[0]._id;
+    const match = pickKnowledgeBaseByName(result.knowledgeBases ?? [], name);
+    if (!match) throw new Error("Knowledge base not found");
+    return match._id;
   }
 
   server.registerTool("crystal_list_knowledge_base_memories", {
@@ -715,12 +714,10 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
         apiKey,
       });
       const bases = Array.isArray(listed?.knowledgeBases) ? listed.knowledgeBases : [];
-      const matches = knowledgeBaseId
-        ? bases.filter((kb) => String(kb?._id || "") === knowledgeBaseId)
-        : bases.filter((kb) => typeof kb?.name === "string" && kb.name.trim().toLowerCase() === knowledgeBaseName!.trim().toLowerCase());
-      if (matches.length === 0) throw new Error(`Knowledge base not found${knowledgeBaseName ? `: ${knowledgeBaseName}` : ""}`);
-      if (matches.length > 1) throw new Error(ambiguousNameMessage(matches));
-      const knowledgeBase = matches[0];
+      const knowledgeBase = knowledgeBaseId
+        ? bases.find((kb) => String(kb?._id || "") === knowledgeBaseId)
+        : pickKnowledgeBaseByName(bases, knowledgeBaseName!);
+      if (!knowledgeBase) throw new Error(`Knowledge base not found${knowledgeBaseName ? `: ${knowledgeBaseName}` : ""}`);
 
       let nextAgentIds: string[] | null;
       if (action === "open") {
@@ -844,9 +841,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name.slice(0, 100)} not found${hybrid?.hiddenToolHint(name) ?? ""}`);
     try {
       const parsed = input.safeParse(args);
-      if (!parsed.success) {
-        throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
-      }
+      if (!parsed.success) return toolErrorResult(`Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
       const run = tool.handler as (args: unknown, extra: unknown) => CallToolResult | Promise<CallToolResult>;
       return withIgnoredArguments(await run(parsed.data, extra), args, parsed.data, Object.keys(input.shape), UNUSED_HERE[name]);
     } catch (error) {

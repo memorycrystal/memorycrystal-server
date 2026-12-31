@@ -14,6 +14,8 @@ const KEEP_ALIVE_MS = 120_000;
 /** How much of a refused upload is still read, and for how long, so that the client gets to see the reason. */
 const DISCARD_BYTES = 100 * 1024 * 1024;
 const DISCARD_MS = 20_000;
+const REFUSAL_DISCARD_BYTES = 20 * 1024 * 1024;
+const REFUSAL_DISCARD_MS = 2_000;
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 const MCP_METHODS = new Set(["POST"]);
 /** Answers hold private memories: no cache may keep one, and no browser may read one as a page. */
@@ -79,8 +81,24 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
   const server = createServer((req, res) => {
     // Set below for a browser on an allowed origin, so that it may read the MCP answer.
     let cors = {};
+    let draining = false;
+    const afterBody = (limitMs, limitBytes, then) => {
+      draining = true;
+      let done = false;
+      const finish = () => { if (!done) { done = true; clearTimeout(timer); then(); } };
+      const timer = setTimeout(finish, limitMs);
+      let dropped = 0;
+      req.on("data", (chunk) => { if ((dropped += chunk.length) > limitBytes) finish(); });
+      req.on("end", finish);
+      res.on("close", () => clearTimeout(timer));
+      req.resume();
+    };
     const send = (status, body, headers = {}) => {
       if (res.headersSent) return res.destroy();
+      const hasBody = Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"] !== undefined;
+      if (!draining && hasBody && !req.complete && req.listenerCount("data") === 0) {
+        return afterBody(REFUSAL_DISCARD_MS, REFUSAL_DISCARD_BYTES, () => send(status, body, headers));
+      }
       const text = typeof body === "string" ? body : JSON.stringify(body);
       // An unread request body is not worth receiving: answer and close.
       const close = req.complete || req.method === "GET" || req.method === "HEAD" ? {} : { connection: "close" };
@@ -93,18 +111,8 @@ export function createGateway({ apiKey, state, publicDomain = null, allowedOrigi
     const refuseBody = () => {
       refused = true; // from here on nothing else answers this request
       const error = `Request body is too large. The limit is ${Math.floor(maxBodyBytes[target] / MB)} MB.`;
-      let answered = false;
-      const answer = () => {
-        if (answered) return;
-        answered = true;
-        send(413, target === "bridge" ? { jsonrpc: "2.0", error: { code: -32600, message: error }, id: null } : { error });
-      };
-      const timer = setTimeout(answer, DISCARD_MS);
-      let dropped = 0;
-      req.on("data", (chunk) => { if ((dropped += chunk.length) > DISCARD_BYTES) answer(); });
-      req.on("end", answer);
-      res.on("close", () => clearTimeout(timer));
-      req.resume();
+      afterBody(DISCARD_MS, DISCARD_BYTES, () =>
+        send(413, target === "bridge" ? { jsonrpc: "2.0", error: { code: -32600, message: error }, id: null } : { error }));
     };
     const [path] = req.url.split("?", 1);
 

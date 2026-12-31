@@ -120,7 +120,7 @@ async function selectMemoriesForCheckpoint(ctx: any, args: {
 }) {
   if (args.memoryIds?.length) {
     const memories = [];
-    for (const memoryId of args.memoryIds.slice(0, args.cap)) {
+    for (const memoryId of Array.from(new Set(args.memoryIds)).slice(0, args.cap)) {
       const memory = await ctx.db.get(memoryId);
       if (!memory || memory.userId !== args.userId || memory.archived) continue;
       if (args.channel && memory.channel !== args.channel) continue;

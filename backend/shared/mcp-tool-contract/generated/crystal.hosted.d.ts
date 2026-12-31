@@ -241,8 +241,8 @@ type CheckpointArgs = {
   /** Short name for the checkpoint. Required unless mode is list */ label?: string;
   /** Longer description */ description?: string;
   /** Memory ids included in the checkpoint */ memoryIds?: string[];
-  /** Session id to attach */ sessionId?: string;
-  /** Session key */ sessionKey?: string;
+  /** Alias of sessionKey */ sessionId?: string;
+  /** Session key stored on a new checkpoint as a label; it does not choose which memories are copied. With mode list, lists only checkpoints with this session key */ sessionKey?: string;
   /** Optional semantic summary; the backend currently ignores this field */ semanticSummary?: string;
   /** Checkpoint tags */ tags?: string[];
   /** Maximum checkpoints to list (min 1, max 100) */ limit?: number;
@@ -334,7 +334,7 @@ interface CrystalMethods {
 }
 type RecallArgs = {
   /** Search query (minLength 1) */ query: string;
-  /** Recall mode preset. 'decision' prioritizes decisions/lessons. 'project' pulls goals/workflows/facts. 'people' focuses on person memories. 'workflow' pulls procedural rules. 'conversation' pulls recent context. Default: 'general'. */ mode?: "general" | "decision" | "project" | "people" | "workflow" | "conversation";
+  /** Recall mode preset. A mode slightly prefers some categories in the ranking and leaves nothing out; use categories or stores to filter. 'decision': decisions, lessons, rules. 'project': goals, workflows, skills, decisions, facts. 'people': people, decisions, events. 'workflow': workflows, skills, rules, lessons. 'conversation': conversation and event context. Default: 'general'. */ mode?: "general" | "decision" | "project" | "people" | "workflow" | "conversation";
   /** Filter by memory stores */ stores?: ("sensory" | "episodic" | "semantic" | "procedural" | "prospective")[];
   /** Filter by categories */ categories?: ("decision" | "lesson" | "person" | "rule" | "event" | "fact" | "goal" | "skill" | "workflow" | "conversation")[];
   /** Filter by tags */ tags?: string[];

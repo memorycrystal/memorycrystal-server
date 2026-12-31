@@ -196,17 +196,17 @@ export function recallFiltersApplied(state: RecallRuntime): string[] {
 /**
  * Coverage of the ranked memories. Without a strong result, a long list is mostly near misses, so a local profile may
  * return only the first few. A filter or a mode other than general lifts that limit, because the caller then wants what it
- * selects, and so does a missing asked name when it is the only reason the answer is weak.
+ * selects, and so does a missing asked name, or an asked role found only further down, when that is the only reason the answer is weak.
  */
 function capWeakResults(state: RecallRuntime, ranked: any[], messageMatches: any[], filtersApplied: string[]) {
   const localTuning = localRecallTuning();
-  const diagnose = (rows: any[], skipAskedName = false) => buildCoverageDiagnostics(rows, messageMatches, {
+  const diagnose = (rows: any[], lenient = false) => buildCoverageDiagnostics(rows, messageMatches, {
     recallIntent: state.request.recallIntent,
     requestedLimit: state.request.limit,
     query: state.request.query,
     localTuning,
     codeEvidence: ranked,
-    skipAskedName,
+    lenient,
   });
   const coverage = diagnose(ranked);
   const limits = localTuning?.weakResultLimit;

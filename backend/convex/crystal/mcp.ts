@@ -1339,7 +1339,7 @@ async function searchMessageMatches(
   // report hasMore exactly (true only if a further visible row exists within
   // the bound) instead of inferring it from a full page.
   const probeRows = classifyUnscoped ? 1 : 0;
-  const candidateDepth = classifyUnscoped
+  const candidateDepth = classifyUnscoped || options?.offset !== undefined
     ? Math.max(requestedLimit + offset + probeRows, 200)
     : requestedLimit + offset;
 
@@ -5733,12 +5733,13 @@ export const updateMemory = internalMutation({
     }
 
     if (existing.archived) {
+      const successor = existing.supersededByMemoryId && await ctx.db.get(existing.supersededByMemoryId) ? existing.supersededByMemoryId : undefined;
       return {
         success: true,
         memoryId,
         archived: true,
-        ...(existing.supersededByMemoryId ? { supersededByMemoryId: existing.supersededByMemoryId } : {}),
-        warnings: [`This memory is archived, so recall does not return it.${existing.supersededByMemoryId ? " Update supersededByMemoryId instead." : " Save a new memory to make this text findable."}`],
+        ...(successor ? { supersededByMemoryId: successor } : {}),
+        warnings: [`This memory is archived, so recall does not return it.${successor ? " Update supersededByMemoryId instead." : " Save a new memory to make this text findable."}`],
       };
     }
     return { success: true, memoryId };
@@ -5824,6 +5825,9 @@ export const supersedeMemory = internalMutation({
       sourceSnapshotId: oldMemory.sourceSnapshotId,
       knowledgeBaseId: oldMemory.knowledgeBaseId,
       scope: oldMemory.scope,
+      ...(oldMemory.dedupeKey !== undefined ? { dedupeKey: oldMemory.dedupeKey } : {}),
+      ...(oldMemory.chunkKind !== undefined ? { chunkKind: oldMemory.chunkKind } : {}),
+      ...(oldMemory.isKbParent !== undefined ? { isKbParent: oldMemory.isKbParent } : {}),
     });
 
     await deleteMemoryTriggerRows(ctx, args.oldMemoryId);
@@ -6113,6 +6117,10 @@ export const archiveMemoryById = internalMutation({
       await deleteCleanupProjectionForMemory(ctx, memoryId);
       await deleteMemoryVector(ctx, memoryId);
       await ctx.db.delete(memoryId);
+      const predecessor = memory.supersedesMemoryId ? await ctx.db.get(memory.supersedesMemoryId) : null;
+      if (predecessor?.userId === userId && predecessor.supersededByMemoryId === memoryId) {
+        await ctx.db.patch(predecessor._id, { supersededByMemoryId: undefined });
+      }
       await moveKnowledgeBaseCounters(ctx, memory, null);
       await applyDashboardTotalsDelta(ctx, userId, {
         totalMemoriesDelta: -1,

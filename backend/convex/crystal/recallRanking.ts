@@ -6,6 +6,7 @@ import { analyzeQuery, scoreQueryMatch, STOPWORDS } from "./recallEngine/queryAn
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
 import { getMemoryProjectKey } from "./recallEngine/sourceRole";
 import { joinThousands, scaleVectorScore, type LocalRecallTuning } from "./localEmbeddings";
+import { identifierShape, identifiersIn } from "./recallIdentifiers";
 
 export type RecallRankingCandidate = {
   memoryId: string;
@@ -1325,6 +1326,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
     if (tuning.matchQueryPolarity) preferQueryPolarity(scored, options.query, tuning.updateGapLimit, now);
     if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now);
     preferAskedCodes(scored, options.query, tuning.updateGapLimit);
+    preferAskedIdentifiers(scored, options.query, tuning.updateGapLimit);
   }
 
   // The only ordering operation in recall v2. Subsequent filters preserve it.
@@ -1472,6 +1474,27 @@ function preferAskedCodes<T extends RecallRankingCandidate>(scored: V2Scored<T>[
       if (!onlyIn(exact, other) || onlyIn(other, exact)) continue;
       exact.candidate.rankScore = other.candidate.rankScore + 0.001;
       exact.candidate.scoreValue = mapRecallRankScoreToClientScore(exact.candidate.rankScore);
+    }
+  }
+}
+
+function preferAskedIdentifiers<T extends RecallRankingCandidate>(scored: V2Scored<T>[], query: string, gapLimit: number): void {
+  const asked = new Set(identifiersIn(query));
+  if (asked.size !== 1) return;
+  const shapes = new Set([...asked].map(identifierShape));
+  const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
+    .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
+    .slice(0, UPDATE_PAIR_LIMIT)
+    .map((candidate) => ({ candidate, ids: identifiersIn(`${candidate.title} ${candidate.topicText ?? candidate.content}`) }));
+  const holdsAsked = (ids: string[]) => ids.some((id) => asked.has(id));
+  for (const lower of best) {
+    if (!holdsAsked(lower.ids)) continue;
+    for (const upper of best) {
+      const gap = upper.candidate.rankScore - lower.candidate.rankScore;
+      if (upper === lower || gap < 0 || gap > gapLimit || holdsAsked(upper.ids)) continue;
+      if (!upper.ids.some((id) => shapes.has(identifierShape(id)))) continue;
+      lower.candidate.rankScore = upper.candidate.rankScore + 0.001;
+      lower.candidate.scoreValue = mapRecallRankScoreToClientScore(lower.candidate.rankScore);
     }
   }
 }

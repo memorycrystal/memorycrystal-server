@@ -1190,6 +1190,13 @@ export const listKnowledgeBaseMemoriesPageInternal = internalQuery({
   },
 });
 
+function currentVersionFirst(rows: Array<{ _id: unknown; supersededByMemoryId?: unknown }>): void {
+  const ids = new Set(rows.map((row) => String(row._id)));
+  let current = rows.length - 1;
+  while (current > 0 && rows[current].supersededByMemoryId && ids.has(String(rows[current].supersededByMemoryId))) current -= 1;
+  if (current > 0) rows.unshift(...rows.splice(current, 1));
+}
+
 export const insertKnowledgeBaseChunkInternal = internalMutation({
   args: {
     knowledgeBaseId: v.id("knowledgeBases"),
@@ -1250,6 +1257,7 @@ export const insertKnowledgeBaseChunkInternal = internalMutation({
           )
           .collect()
       ).filter((m) => m.userId === args.userId && m.archived !== true);
+      currentVersionFirst(existing);
 
       if (existing.length > 0) {
         const primary = existing[0];
@@ -1448,6 +1456,7 @@ export const bulkInsertChunksInternal = internalMutation({
             )
             .collect()
         ).filter((m) => m.userId === args.userId && m.archived !== true);
+        currentVersionFirst(existing);
 
         if (existing.length > 0) {
           const primary = existing[0];

@@ -34,6 +34,8 @@ export function parseFlexibleTimeMs(value: unknown): number | undefined {
     const n = Number(trimmed);
     return Number.isFinite(n) ? toMs(n) : undefined;
   }
+  const day = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(trimmed);
+  if (day && new Date(Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]))).getUTCDate() !== Number(day[3])) return undefined;
   const parsed = Date.parse(trimmed);
   return Number.isNaN(parsed) ? undefined : parsed;
 }
