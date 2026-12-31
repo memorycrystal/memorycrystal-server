@@ -103,6 +103,8 @@ export type LocalRecallTuning = Readonly<{
   /** The most memories an unfiltered recall returns when no result is strong: `few`, or `some` when the best one scores `someFrom`. */
   weakResultLimit?: { few: number; some: number; someFrom: number };
   askedNames?: true;
+  /** The coverage diagnostics name the question words that no returned memory holds. */
+  missingTerms?: true;
   /** A short memory of several sentences also gets a vector for each of them (memoryParts.ts). */
   sentenceParts?: true;
 }>;
@@ -147,6 +149,7 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
   askedRoleVectorBar: 0.86,
   weakResultLimit: { few: 3, some: 5, someFrom: 0.5 },
   askedNames: true,
+  missingTerms: true,
   sentenceParts: true,
 };
 

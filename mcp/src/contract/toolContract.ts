@@ -32,8 +32,8 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\bgh[pousr]_[A-Za-z0-9_]{10,}\b/g, "ghp_[REDACTED]"],
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]"],
   [new RegExp(`([?&]${SECRET_KEY_NAME}=)[^&\\s]+`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^"',\\s}\\n]+)`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+!*)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|(?:[^"',\\s}\\n]|[,}](?!\\s|["']|$|[A-Za-z0-9_-]{1,64}["']?\\s?[:=]))+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?(?!(?![A-Za-z0-9_-]{0,64}(?:pass|secret|private))[A-Za-z0-9_-]{0,64}(?:token|api[_-]?key)["']?\\s{0,4}:\\s{0,4}[a-z]{1,40} [a-z])${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s)|[,}](?!\\s|["']|$|[A-Za-z0-9_-]{1,64}["']?\\s?[:=]))+!*)`, "gi"), "$1[REDACTED]"],
   [new RegExp(SECRET_IN_PROSE, "gi"), "$1[REDACTED]"],
 ];
 
@@ -228,7 +228,7 @@ const scopeFields = {
 export const crystal_recall: ToolContract = {
   name: "crystal_recall",
   title: "Recall memories",
-  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
+  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. diagnostics.coverage.quality and missingTerms say how far to trust the answer. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
   annotations: READS,
@@ -766,7 +766,7 @@ const recallResult = z.object({
   retrieval: z.record(z.string(), z.unknown()).optional(),
   warnings: z.unknown().optional(),
   channelHint: z.string().optional(),
-  diagnostics: z.object({ coverage: z.object({ quality: z.enum(["strong", "weak", "none"]), note: z.string().optional() }).optional() }).optional(),
+  diagnostics: z.object({ coverage: z.object({ quality: z.enum(["strong", "weak", "none"]), note: z.string().optional(), missingTerms: z.array(z.string()).optional() }).optional() }).optional(),
 });
 const optionalString = z.string().optional();
 const optionalNumber = z.number().optional();

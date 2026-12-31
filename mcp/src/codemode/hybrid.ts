@@ -14,6 +14,16 @@ export type ToolMode = "classic" | "hybrid";
 /** Classic tools a hybrid server still lists and accepts by name. Every other classic name is unknown. */
 export const HYBRID_CLASSIC_TOOLS: readonly string[] = Object.freeze(["crystal_recall", "crystal_remember"]);
 
+/** What initialize tells a client about this server, one text per tool mode. */
+export const SERVER_INSTRUCTIONS: Readonly<Record<ToolMode, string>> = Object.freeze({
+  classic: "Call crystal_recall before you answer anything that may rest on earlier work, decisions or preferences, and crystal_remember when a decision, lesson, fact or rule is worth keeping. "
+    + "In a recall answer, diagnostics.coverage.quality and missingTerms say how far to trust it: when it is weak or names missing question words, read the memories before you rely on them. "
+    + "Checkpoints, knowledge bases, message search and the other tools cover the rest.",
+  hybrid: "Call crystal_recall before you answer anything that may rest on earlier work, decisions or preferences, and crystal_remember when a decision, lesson, fact or rule is worth keeping. "
+    + "In a recall answer, diagnostics.coverage.quality and missingTerms say how far to trust it: when it is weak or names missing question words, read the memories before you rely on them. "
+    + "Everything else, such as knowledge bases and message search, is reached through search, to find a method, and execute, to call it.",
+});
+
 /** Unset, empty or "classic" is classic; "hybrid" is hybrid; anything else is a configuration error. */
 export function resolveToolMode(value: string | undefined = process.env.CRYSTAL_TOOL_MODE): ToolMode {
   const mode = (value ?? "").trim().toLowerCase();
@@ -131,7 +141,7 @@ const hostCall = new AsyncLocalStorage<{ signal: AbortSignal; tool: string }>();
 /** Query keys a tool's own route accepts. Every other route is requested without a query. */
 const ROUTE_QUERY_KEYS: Readonly<Record<string, readonly string[]>> = {
   crystal_stats: ["channel"],
-  crystal_list_knowledge_bases: ["includeInactive", "scope", "agentId"],
+  crystal_list_knowledge_bases: ["includeInactive", "scope", "agentId", "name"],
   crystal_list_knowledge_base_memories: ["limit", "cursor"],
 };
 /** Tools that may also list knowledge bases, to resolve knowledgeBaseName to an id. */

@@ -51,7 +51,7 @@ interface RecallResult {
   /** Set when a call without channel found nothing: what it searched, and to repeat it with the chat's channel. */
   channelHint?: string;
   /** How well the memories answer the query; the note says what to do when the answer is weak or none. */
-  diagnostics?: { coverage?: { quality: "strong" | "weak" | "none"; note?: string } };
+  diagnostics?: { coverage?: { quality: "strong" | "weak" | "none"; note?: string; missingTerms?: string[] } };
 }
 interface TraceResult {
   memory: { title: string; content: string; store: MemoryStore; category: MemoryCategory };
@@ -351,7 +351,7 @@ type RecallArgs = {
   /** Opt-in. When true and a sessionKey is supplied, leave out memories that came from another session's messages. Memories saved directly, without a source message, are kept. Off by default. */ scopeToSession?: boolean;
 };
 interface CrystalMethods {
-  /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
+  /** Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. diagnostics.coverage.quality and missingTerms say how far to trust the answer. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours). Classic tool: crystal_recall. */
   recall(args: RecallArgs): Promise<RecallResult>;
 }
 type RecentArgs = {

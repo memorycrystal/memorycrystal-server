@@ -5,6 +5,7 @@ import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { isOrdinaryApiKeyRecord } from "./httpAuth";
 import { shapeMemoryForAgentRead } from "./recallEngine/response";
+import { redactSecrets } from "./redactSecrets";
 
 const CONVEX_ID_RE = /^[a-z0-9]{10,40}$/;
 
@@ -101,9 +102,26 @@ const knowledgeBasesApi = (internal as any).crystal.knowledgeBases;
 
 // KB reads return chunk text to agents: shape each chunk like every other
 // agent-facing memory read (ILL-328).
-function withShapedMemories<T extends { memories?: unknown }>(result: T): T {
-  if (!result || !Array.isArray(result.memories)) return result;
-  return { ...result, memories: result.memories.map((memory: any) => shapeMemoryForAgentRead(memory)) };
+function maskedBase<T>(knowledgeBase: T, keepName = false): T {
+  if (!knowledgeBase || typeof knowledgeBase !== "object") return knowledgeBase;
+  const { name, description } = knowledgeBase as { name?: unknown; description?: unknown };
+  return {
+    ...knowledgeBase,
+    ...(typeof name === "string" && !keepName ? { name: redactSecrets(name) } : {}),
+    ...(typeof description === "string" ? { description: redactSecrets(description) } : {}),
+  };
+}
+
+function withShapedMemories<T extends { memories?: unknown; knowledgeBase?: unknown }>(result: T): T {
+  if (!result || typeof result !== "object") return result;
+  const shaped = "knowledgeBase" in result ? { ...result, knowledgeBase: maskedBase(result.knowledgeBase) } : result;
+  if (!Array.isArray(shaped.memories)) return shaped;
+  return {
+    ...shaped,
+    memories: shaped.memories.map((memory: any) => shapeMemoryForAgentRead(typeof memory?.knowledgeBaseName === "string"
+      ? { ...memory, knowledgeBaseName: redactSecrets(memory.knowledgeBaseName) }
+      : memory)),
+  };
 }
 
 export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request) => {
@@ -117,7 +135,8 @@ export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request
     const includeInactive = searchParams.get("includeInactive") === "true";
     const scope = searchParams.get("scope")?.trim() || undefined;
     const agentId = searchParams.get("agentId")?.trim() || undefined;
-    const knowledgeBases = await ctx.runQuery(
+    const name = searchParams.get("name")?.trim().toLowerCase() || undefined;
+    const knowledgeBases: any[] = await ctx.runQuery(
       knowledgeBasesApi.listKnowledgeBasesInternal,
       {
         userId: auth.userId,
@@ -126,7 +145,11 @@ export const knowledgeBasesRoot = conflictRetryingHttpAction(async (ctx, request
         channel: scope,
       }
     );
-    return json({ knowledgeBases });
+    return json({
+      knowledgeBases: knowledgeBases
+        .filter((kb) => !name || String(kb.name).trim().toLowerCase() === name)
+        .map((kb) => maskedBase(kb, Boolean(name))),
+    });
   }
 
   if (request.method === "POST") {
@@ -309,7 +332,7 @@ export const knowledgeBasesItem = conflictRetryingHttpAction(async (ctx, request
     if (!knowledgeBase) {
       return json({ error: "Knowledge base not found" }, 404);
     }
-    return json(withShapedMemories(knowledgeBase));
+    return json(withShapedMemories(maskedBase(knowledgeBase)));
   }
 
   if (request.method === "POST" && tail[0] === "backfill-scope" && tail.length === 1) {

@@ -282,7 +282,7 @@ function serializeReply(name: string, value: unknown, limits: CodeModeLimits): [
     json = undefined;
   }
   if (json === undefined) return [false, `crystal.${name} returned a value that cannot be serialized`];
-  if (json.length > limits.maxReplyChars) return [false, `crystal.${name} result exceeds ${limits.maxReplyChars} characters`];
+  if (json.length > limits.maxReplyChars) return [false, `crystal.${name} result exceeds ${limits.maxReplyChars} characters: ask for less, for example with a smaller limit`];
   return [true, json];
 }
 

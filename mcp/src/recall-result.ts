@@ -77,7 +77,7 @@ function trimAssetContext(asset: any, contentMax = 300) {
 
 /** How well the memories answer the query. Timings, candidate counts and the account stay in the HTTP API's response. */
 function trimCoverage(coverage: any) {
-  return { quality: coverage.quality, note: coverage.note };
+  return { quality: coverage.quality, note: coverage.note, ...(Array.isArray(coverage.missingTerms) ? { missingTerms: coverage.missingTerms } : {}) };
 }
 
 export function trimRecallResponse(raw: any, contentMax = RECALL_MEMORY_CONTENT_MAX) {

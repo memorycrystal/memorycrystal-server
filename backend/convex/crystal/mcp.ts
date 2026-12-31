@@ -127,7 +127,7 @@ import {
   createProxyReadDescriptor,
   resolveAssetStorageConfig,
 } from "./assetStorage";
-import { maskedOnReadWarning, redactSecrets } from "./redactSecrets";
+import { maskedOnReadWarning as maskedFieldsWarning, redactSecrets } from "./redactSecrets";
 import { findRedactedWriteConflicts, redactedWriteRefusal } from "./redactedWriteGuard";
 import {
   archiveMemoryAndSyncCleanupProjection,
@@ -3597,8 +3597,12 @@ async function handleMcpUpdate(
   const contentChanged =
     (typeof updates.title === "string" && updates.title !== memory.title) ||
     (typeof updates.content === "string" && updates.content !== memory.content);
+  const maskedWarning = maskedOnReadWarning(updates);
+  const warned = result?.success && maskedWarning
+    ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), maskedWarning] }
+    : result;
   if (!result?.success || !contentChanged) {
-    return done(result);
+    return done(warned);
   }
 
   const contradictionCheck = await detectMcpWriteContradiction(ctx, {
@@ -3608,8 +3612,6 @@ async function handleMcpUpdate(
       typeof updates.channel === "string" ? updates.channel : memory.channel,
   });
 
-  const maskedWarning = maskedOnReadWarning(updates);
-  const warned = maskedWarning ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), maskedWarning] } : result;
   return done(withContradictionCheck(warned, contradictionCheck));
 }
 
@@ -3732,6 +3734,11 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
   const maskedWarning = maskedOnReadWarning(body);
   return json(withContradictionCheck({ ...result, ...(maskedWarning ? { warnings: [maskedWarning] } : {}) }, contradictionCheck));
 });
+
+function maskedOnReadWarning(fields: { title?: unknown; content?: unknown; tags?: unknown; metadata?: unknown }): string | undefined {
+  const { title, content, tags, metadata } = fields;
+  return maskedFieldsWarning(shapeMemoryForAgentRead({ title, content, tags, metadata }).redactedFields ?? []);
+}
 
 function sanitizeLastSessionSummary(
   summary: string | undefined | null,
@@ -4891,6 +4898,9 @@ export const mcpStats = mcpHttpAction(async (ctx, request) => {
     },
     userId: identity.userId,
     email: identity.email,
+    ...(new URL(request.url).searchParams.get("channel")?.trim()
+      ? { warnings: ["channel was ignored: the statistics are account-wide."] }
+      : {}),
   });
 });
 

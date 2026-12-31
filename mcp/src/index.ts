@@ -5,7 +5,7 @@ import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
 import { channelHintOf, MCP_TOOLS, pickKnowledgeBaseByName, trimRecallMessage, toolInputSchema, trimKnowledgeResponse, trimRememberResponse, trimWriteResponse } from "./contract/toolContract.js";
-import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, type CallToolResult, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets, trimMemory, trimMessage, trimRecallResponse } from "./recall-result.js";
 import { toTextResult } from "./result.js";
@@ -22,6 +22,7 @@ import {
   HYBRID_TOOLS,
   executeTimeLimits,
   resolveToolMode,
+  SERVER_INSTRUCTIONS,
   structuredToolResult,
   type ToolMode,
 } from "./codemode/hybrid.js";
@@ -192,6 +193,26 @@ function withIgnoredArguments(result: CallToolResult, args: unknown, accepted: u
   return { ...result, content: [...result.content, { type: "text", text }] };
 }
 
+function withinOneEdit(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+
+/** The first unknown argument that looks like a misspelt real one, with that real one. */
+function misspeltArgument(args: unknown, known: string[]): { given: string; meant: string } | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const fold = (name: string) => name.toLowerCase().replace(/[_-]/g, "");
+  for (const given of Object.keys(args)) {
+    if (known.includes(given) || given.length < 4) continue;
+    const meant = known.find((name) => name.length >= 4 && (fold(name) === fold(given) || withinOneEdit(name.toLowerCase(), given.toLowerCase())));
+    if (meant) return { given, meant };
+  }
+  return undefined;
+}
+
 const UNUSED_HERE: Record<string, string[]> = { crystal_import_knowledge: ["description", "sourceType", "sourceRole", "agentIds"] };
 
 /** The paths of keys that the schema dropped, such as `chunks[0].tags`. */
@@ -216,8 +237,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       capabilities: {
         tools: {},
       },
-      instructions:
-        "Use these tools to search, save, checkpoint, and inspect Memory Crystal data.",
+      instructions: SERVER_INSTRUCTIONS[toolMode],
     }
   );
 
@@ -643,7 +663,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     if (id) return id;
     if (!name?.trim()) throw new Error("knowledgeBaseId or knowledgeBaseName is required");
     const result = requireLists(await callMemoryCrystalApi<{ knowledgeBases?: Array<{ _id: string; name: string; scope?: string; isActive?: boolean }> }>({
-      method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId }), apiKey,
+      method: "GET", path: withQuery("/api/knowledge-bases", { includeInactive: true, scope: visibleTo.scope, agentId: visibleTo.agentId, name: name.trim() }), apiKey,
     }), "knowledge base", "knowledgeBases");
     const match = pickKnowledgeBaseByName(result.knowledgeBases ?? [], name);
     if (!match) throw new Error("Knowledge base not found");
@@ -710,7 +730,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
 
       const listed = await callMemoryCrystalApi<{ knowledgeBases?: any[] }>({
         method: "GET",
-        path: withQuery("/api/knowledge-bases", { includeInactive: true }),
+        path: withQuery("/api/knowledge-bases", { includeInactive: true, name: knowledgeBaseId ? undefined : knowledgeBaseName!.trim() }),
         apiKey,
       });
       const bases = Array.isArray(listed?.knowledgeBases) ? listed.knowledgeBases : [];
@@ -838,8 +858,12 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     const tool = registered.get(name);
     const input = inputs.get(name);
     // The protocol's own error, as its specification asks. Wrong arguments are a tool error, which the model reads and corrects.
-    if (!tool || !input) throw new McpError(ErrorCode.InvalidParams, `Tool ${name.slice(0, 100)} not found${hybrid?.hiddenToolHint(name) ?? ""}`);
+    if (!tool || !input) {
+      throw Object.assign(new Error(`Tool ${name.slice(0, 100)} not found${hybrid?.hiddenToolHint(name) ?? ""}`), { code: ErrorCode.InvalidParams });
+    }
     try {
+      const misspelt = misspeltArgument(args, Object.keys(input.shape));
+      if (misspelt) return toolErrorResult(`Unknown argument "${misspelt.given.slice(0, 60)}". Did you mean "${misspelt.meant}"?`);
       const parsed = input.safeParse(args);
       if (!parsed.success) return toolErrorResult(`Input validation error: Invalid arguments for tool ${name}: ${describeIssues(parsed.error)}`);
       const run = tool.handler as (args: unknown, extra: unknown) => CallToolResult | Promise<CallToolResult>;
