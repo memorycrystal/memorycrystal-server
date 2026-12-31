@@ -15,7 +15,7 @@ const SECRET_KEY_NAME = String.raw`(?!(?:[A-Za-z0-9_-]{0,64}token[A-Za-z0-9_-]{0
 // A credential written as a sentence: "the wifi password is ...", "the login for the router is now ...". The value must look
 // like a secret: 6 or more characters without a space, with a digit or a symbol, and not a number with a unit, a date, a
 // path, an address or a host name.
-const SECRET_IN_PROSE = String.raw`\b((?:pass(?:word|code|phrase|wd)?|pwd|login|api key|access key|secret key|token|secret|mot de passe)(?:\s(?:for|of|to|on|at|in|du|de|pour)(?:\s[^\s:=]{1,30}){1,4}?)?(?:\s(?:is|was|est)(?:\s(?:now|currently|still))?|(?:\s(?:is|was|has been))?\s(?:changed|set|reset|updated)\sto|\s?[:=])\s["'\x60]?)`
+const SECRET_IN_PROSE = String.raw`\b((?:pass(?:word|code|phrase|wd)?|pwd|login|api key|access key|secret key|token|secret|mot de passe|contrase(?:ñ|n\u0303?)a|passwort|has(?:ł|l)o|senha|wachtwoord|l(?:ö|o\u0308?)senord|adgangskode|passord|kennwort|palavra[- ]passe|parola d['’]ordine)(?:\s(?:for|of|to|on|at|in|du|de|pour)(?:\s[^\s:=]{1,30}){1,4}?)?(?:\s(?:is|was|est)(?:\s(?:now|currently|still))?|(?:\s(?:is|was|has been))?\s(?:changed|set|reset|updated)\sto|\s?[:=])\s["'\x60]?)`
   + String.raw`(?![^\s[]{0,64}\[REDACTED|\d+-?[a-z]+\b|\d{4}-\d\d|[~.]{0,2}/|[a-z]{2,10}://|[^\s@]{1,64}@[^\s@]{1,64}\.[a-z]|(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,10}\b(?!\S*[!$%^&*]))`
   + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,)]`;
 
@@ -228,7 +228,7 @@ const scopeFields = {
 export const crystal_recall: ToolContract = {
   name: "crystal_recall",
   title: "Recall memories",
-  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. diagnostics.coverage.quality and missingTerms say how far to trust the answer. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
+  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId, and the channel and projectId of this recall, for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. diagnostics.coverage.quality and missingTerms say how far to trust the answer. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
   annotations: READS,
@@ -520,7 +520,7 @@ export const crystal_trace: ToolContract = {
 export const crystal_get_memory: ToolContract = {
   name: "crystal_get_memory",
   title: "Get full memory",
-  description: "Fetch a memory's full text. Use after crystal_recall returns a result flagged truncated to read the complete memory.",
+  description: "Fetch a memory's full text. Use after crystal_recall returns a result flagged truncated to read the complete memory, with the same channel and projectId as that recall.",
   route: { method: "POST", path: "/api/mcp/memory" },
   trimmer: "none",
   annotations: READS,

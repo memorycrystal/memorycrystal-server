@@ -36,7 +36,7 @@ const IN_SCOPE_STORES = new Set(["semantic", "procedural"]);
 // A changeable, countable/measurable subject. These are the nouns whose value
 // moves over time — the heart of a "meter reading".
 const VOLATILE_SUBJECT =
-  /\b(pipelines?|deals?|leads?|prospects?|customers?|clients?|users?|subscribers?|members?|followers?|signups?|tickets?|issues?|bugs?|tasks?|balances?|revenues?|mrr|arr|incomes?|profits?|sales?|prices?|pricing|costs?|rates?|salar(?:y|ies)|budgets?|inventor(?:y|ies)|stock|units?|counts?|totals?|headcounts?|employees?|engineers?|developers?|staff|versions?|statuses?|status|scores?|ranks?|ranking|standings?|temperatures?|weights?|quotas?|capacit(?:y|ies)|utilization|occupancy|attendances?|enrollments?|streaks?)\b/i;
+  /\b(pipelines?|queues?|deals?|leads?|prospects?|customers?|clients?|users?|subscribers?|members?|followers?|signups?|tickets?|issues?|bugs?|tasks?|balances?|revenues?|mrr|arr|incomes?|profits?|sales?|prices?|pricing|costs?|rates?|salar(?:y|ies)|budgets?|inventor(?:y|ies)|stock|units?|counts?|totals?|headcounts?|employees?|engineers?|developers?|staff|versions?|statuses?|status|scores?|ranks?|ranking|standings?|temperatures?|weights?|quotas?|capacit(?:y|ies)|utilization|occupancy|attendances?|enrollments?|streaks?)\b/i;
 
 // Present-tense / stative framing — the value is being asserted as true *now*.
 const PRESENT_STATE =
@@ -71,6 +71,14 @@ const DURABLE_MARKER =
 // A number that names a place in a text or a series, not a quantity: "Chapter 2", "step 4".
 const LABEL_NUMBER =
   /\b(?:chapters?|sections?|steps?|parts?|pages?|figures?|tables?|items?|phases?|levels?|lines?|rules?|articles?|appendix|volumes?|rooms?|gates?|doors?|floors?|platforms?|lessons?|modules?|episodes?|slides?|no\.?|number|#)\s*#?\d[\d.]*/gi;
+
+const INTERVAL_COUNT = String.raw`(?:(?<![\d.,])\d+(?:[.,]\d+)*(?:st|nd|rd|th)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|dozen|hundred|thousand)`;
+const INTERVAL_RANGE = String.raw`${INTERVAL_COUNT}(?:\s*(?:-|–|to|or)\s*${INTERVAL_COUNT})?`;
+const INTERVAL_PERIOD = String.raw`(?:(?:business|working|work|calendar|school|trading|consecutive)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|fortnights?|months?|quarters?|years?|shifts?|sprints?|secs?|mins?|hrs?|wks?|mos?|yrs?)`;
+const INTERVAL_NUMBER = new RegExp(
+  String.raw`\b(?:every|each|per)\s+${INTERVAL_RANGE}\s+${INTERVAL_PERIOD}\b|\b${INTERVAL_RANGE}(?:\s*x|\s+times?|\s+${INTERVAL_PERIOD})\s+(?:a|an|per|each|every)\s+(?:${INTERVAL_RANGE}\s+)?${INTERVAL_PERIOD}\b|\b${INTERVAL_RANGE}[-\s]${INTERVAL_PERIOD}(?:ly)?\s+(?:intervals?|cycles?|cadence|rotations?|basis|schedule)\b|\bintervals?\s+of\s+${INTERVAL_RANGE}\s+${INTERVAL_PERIOD}\b`,
+  "gi",
+);
 
 function snippet(match: RegExpMatchArray | null): string | undefined {
   if (!match) return undefined;
@@ -112,7 +120,7 @@ function classifySentence(sentence: string): FreshnessAssessment {
 
   // A numeric magnitude is volatile on its own; a bare changeable-state word is
   // only volatile when explicitly framed as "current".
-  const numericMatch = sentence.replace(LABEL_NUMBER, " ").match(NUMERIC_MAGNITUDE);
+  const numericMatch = sentence.replace(LABEL_NUMBER, " ").replace(INTERVAL_NUMBER, " ").match(NUMERIC_MAGNITUDE);
   const stateMatch = sentence.match(CHANGEABLE_STATE);
   const stateIsVolatile = Boolean(stateMatch) && VOLATILITY_CUE.test(sentence);
   const valueMatch = numericMatch ?? (stateIsVolatile ? stateMatch : null);
