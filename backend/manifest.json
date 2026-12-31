@@ -3,8 +3,8 @@
   "name": "memorycrystal-local-backend",
   "version": "0.10.2-server",
   "installerCompatibility": ">=0.8.0-local-first",
-  "createdAt": "2026-12-31T14:25:34.000Z",
-  "sourceDateEpoch": 1798727134,
+  "createdAt": "2026-12-31T14:56:42.000Z",
+  "sourceDateEpoch": 1798729002,
   "requiredPorts": [
     3210,
     3211,
@@ -227,7 +227,7 @@
     },
     {
       "path": "convex/crystal/buildInfo.generated.ts",
-      "sha256": "0a55af0c1cf75e457832ceb7f64a0628120563b8c117c3cdcfa0db51a3c8693f"
+      "sha256": "158b3c53ae7deed0cd6dbe53461c2a47013a0167ec38bf5e7d581d6f97acedd3"
     },
     {
       "path": "convex/crystal/buildInfo.ts",
@@ -371,7 +371,7 @@
     },
     {
       "path": "convex/crystal/factUpdates.ts",
-      "sha256": "17222a22ec277eed5958d3264b137f09d805c5b34f54874255d3832a73f86228"
+      "sha256": "7c390a65f2fa807ea5980cb7391e2b987c89c4e5b1691af636627a08a5d196cc"
     },
     {
       "path": "convex/crystal/forgetting.ts",
@@ -379,7 +379,7 @@
     },
     {
       "path": "convex/crystal/freshnessClassifier.ts",
-      "sha256": "7b4f1b671c462262e271c8989d25aa4e9a7085ef6a1ef13c93eee34b5b6e370b"
+      "sha256": "743789cbaaa4a58ed9534b0945412f2a382f1cc1feb736c1a37a98988398f2ff"
     },
     {
       "path": "convex/crystal/frontendJobs.ts",
@@ -599,7 +599,7 @@
     },
     {
       "path": "convex/crystal/recallCoverage.ts",
-      "sha256": "fefc24d4f3cf5949709450f3098a2c2b33517c70cd73175ff1cc1337e53685d3"
+      "sha256": "f362092022ce30f1bc012065be5c4425c59ba60f800a74a2943e0dc2a2505378"
     },
     {
       "path": "convex/crystal/recallEngine/agentLayer.ts",
@@ -771,7 +771,7 @@
     },
     {
       "path": "convex/crystal/recallRanking.ts",
-      "sha256": "fdaa62faa53eaaeefd37438290b70d4cf085ecbad78e0cd2e5cec608ad197dad"
+      "sha256": "f21590b7ad6b13aa911f2df33047997dd4b6dc2ac8af125c4d98e67f4992ade3"
     },
     {
       "path": "convex/crystal/recallScopeBackfill.ts",

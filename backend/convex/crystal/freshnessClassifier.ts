@@ -72,10 +72,11 @@ const DURABLE_MARKER =
 const LABEL_NUMBER =
   /\b(?:chapters?|sections?|steps?|parts?|pages?|figures?|tables?|items?|phases?|levels?|lines?|rules?|articles?|appendix|volumes?|rooms?|gates?|doors?|floors?|platforms?|lessons?|modules?|episodes?|slides?|no\.?|number|#)\s*#?\d[\d.]*/gi;
 
-const INTERVAL_COUNT = String.raw`(?:\d[\d.,]*|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|dozen|hundred|thousand)`;
-const INTERVAL_PERIOD = String.raw`(?:seconds?|minutes?|hours?|days?|nights?|weeks?|fortnights?|months?|quarters?|years?|shifts?|sprints?)`;
+const INTERVAL_COUNT = String.raw`(?:(?<![\d.,])\d+(?:[.,]\d+)*(?:st|nd|rd|th)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|dozen|hundred|thousand)`;
+const INTERVAL_RANGE = String.raw`${INTERVAL_COUNT}(?:\s*(?:-|–|to|or)\s*${INTERVAL_COUNT})?`;
+const INTERVAL_PERIOD = String.raw`(?:(?:business|working|work|calendar|school|trading|consecutive)\s+)?(?:seconds?|minutes?|hours?|days?|nights?|weeks?|fortnights?|months?|quarters?|years?|shifts?|sprints?|secs?|mins?|hrs?|wks?|mos?|yrs?)`;
 const INTERVAL_NUMBER = new RegExp(
-  String.raw`\b(?:every|each|per)\s+${INTERVAL_COUNT}\s+${INTERVAL_PERIOD}\b|\b${INTERVAL_COUNT}\s+(?:times?|${INTERVAL_PERIOD})\s+(?:a|an|per|each|every)\s+${INTERVAL_PERIOD}\b`,
+  String.raw`\b(?:every|each|per)\s+${INTERVAL_RANGE}\s+${INTERVAL_PERIOD}\b|\b${INTERVAL_RANGE}(?:\s*x|\s+times?|\s+${INTERVAL_PERIOD})\s+(?:a|an|per|each|every)\s+(?:${INTERVAL_RANGE}\s+)?${INTERVAL_PERIOD}\b|\b${INTERVAL_RANGE}[-\s]${INTERVAL_PERIOD}(?:ly)?\s+(?:intervals?|cycles?|cadence|rotations?|basis|schedule)\b|\bintervals?\s+of\s+${INTERVAL_RANGE}\s+${INTERVAL_PERIOD}\b`,
   "gi",
 );
 
