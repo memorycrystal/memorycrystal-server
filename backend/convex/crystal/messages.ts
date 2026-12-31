@@ -376,7 +376,11 @@ const getRecentMessagesForUserInternal = async (
     return query;
   };
 
-  const baseQuery = channel
+  const baseQuery = channel && sessionKey
+    ? ctx.db.query("crystalMessages").withIndex("by_session_channel_time", (q: any) =>
+        applyTimeRange(q.eq("userId", userId as never).eq("sessionKey", sessionKey as never).eq("channel", channel as never)),
+      )
+    : channel
     ? ctx.db.query("crystalMessages").withIndex("by_channel_time", (q: any) =>
         applyTimeRange(q.eq("userId", userId as never).eq("channel", channel as never)),
       )

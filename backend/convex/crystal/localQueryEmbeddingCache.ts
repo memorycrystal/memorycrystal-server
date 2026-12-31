@@ -82,6 +82,15 @@ export const put = internalMutation({
   },
 });
 
+export const lastEmbeddingAt = internalQuery({
+  args: { userId: v.string() },
+  handler: async (ctx, { userId }): Promise<number | null> => {
+    if (!isLocalBackend()) return null;
+    const query = await ctx.db.query(TABLE).withIndex("by_user", (q) => q.eq("userId", userId)).order("desc").first();
+    return query?._creationTime ?? null;
+  },
+});
+
 type CacheCtx = Pick<ActionCtx, "runQuery" | "runMutation">;
 
 /** Reads a cached native vector; any failure is a miss. */

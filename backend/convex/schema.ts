@@ -166,6 +166,7 @@ export default defineSchema({
     // so existing hygiene / wake / stale readers keep their current meaning.
     lastRecalledAt: v.optional(v.number()),
     createdAt: v.number(),
+    contentUpdatedAt: v.optional(v.number()),
     source: memorySource,
     sessionId: v.optional(v.id("crystalSessions")),
     channel: v.optional(v.string()),
@@ -510,6 +511,7 @@ export default defineSchema({
     .index("by_user_time", ["userId", "timestamp"])
     .index("by_channel_time", ["userId", "channel", "timestamp"])
     .index("by_session_time", ["userId", "sessionKey", "timestamp"])
+    .index("by_session_channel_time", ["userId", "sessionKey", "channel", "timestamp"])
     .index("by_user_content_hash_time", ["userId", "contentHash", "timestamp"])
     .index("by_user_dedupe_scope_hash_time", ["userId", "dedupeScopeHash", "timestamp"])
     .index("by_user_dedupe_checked_time", ["userId", "dedupeCheckedAt", "timestamp"])

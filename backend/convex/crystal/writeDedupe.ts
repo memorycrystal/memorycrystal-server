@@ -14,8 +14,8 @@
 //
 // Merge semantics mirror ltmHygiene cleanup: the OLDER row is canonical, the
 // new row is archived with supersededByMemoryId provenance (reversible), tags
-// and strength fold into the canonical. A new row that says anything the
-// canonical does not (see distinctFacts.ts) is a different fact and is never merged. Every eligible semantic check records
+// and strength fold into the canonical. A new row whose title or text differs
+// from the canonical's (see sameMemory.ts) is never merged. Every eligible semantic check records
 // a hit or miss; extraction-originated rows carry the extraction run identity.
 
 import { v } from "convex/values";
@@ -35,7 +35,7 @@ import {
 } from "./dashboardTotals";
 import { sha256Hex } from "./crypto";
 import { getMemoryEffectiveText, isRawContentTombstone } from "./memoryText";
-import { indentShape, statesDistinctFact } from "./distinctFacts";
+import { isSameMemory } from "./sameMemory";
 import { holdsDetailsOf, inSameProject, unionTags } from "./exactDuplicate";
 import { MAX_TAGS } from "./writeInput";
 
@@ -74,9 +74,10 @@ export type NearDupCandidate = {
   isKbChunk: boolean;
   createdAt: number;
   effectiveTextHash: string;
+  accessCount?: number;
   stampKey?: string | null;
-  /** The new memory holds a number, date, name or negation this one lacks: merging would lose it. */
-  distinctFact?: boolean;
+  /** Its title or stored text is not the new memory's. */
+  otherText?: boolean;
   /** One belongs to a project the other is not in. */
   otherProject?: boolean;
   /** The caller saved the new memory under another store or category: filters for it would no longer find the text. */
@@ -94,13 +95,16 @@ function losesDetails(canonical: { actionTriggers?: string[]; metadata?: string 
 }
 
 /**
- * The indentation of the stored content, which the exact hash also keeps. The effective text drops the first line's indent
- * (it is trimmed) or is a summary, so it cannot tell an indented block from prose.
+ * Compares the stored title and content, not the effective text: that is trimmed, which hides the first line's indent, or
+ * is a summary. A row whose content is gone cannot be shown to be the same.
  */
-function contentIndentShape(memory: { content?: string; rawContentWipedAt?: number }): string {
-  const content = memory.content ?? "";
-  if (!content.trim() || isRawContentTombstone(content) || memory.rawContentWipedAt) return "";
-  return indentShape(content);
+function sameStoredMemory(
+  memory: { title: string; content?: string; rawContentWipedAt?: number },
+  other: { title: string; content?: string; rawContentWipedAt?: number },
+): boolean {
+  const kept = (row: typeof memory) => Boolean(row.content?.trim()) && !isRawContentTombstone(row.content!) && !row.rawContentWipedAt;
+  return kept(memory) && kept(other) &&
+    isSameMemory({ title: memory.title, text: memory.content! }, { title: other.title, text: other.content! });
 }
 
 // Pure decision function (unit-tested): pick the canonical an incoming memory
@@ -120,7 +124,7 @@ export function pickNearDuplicate(
     const candidate = byId.get(hit.id);
     if (!candidate) continue;
     if (candidate.userId !== args.userId) continue;
-    if (candidate.archived || candidate.isKbChunk || candidate.distinctFact) continue;
+    if (candidate.archived || candidate.isKbChunk || candidate.otherText) continue;
     if (candidate.otherProject || candidate.otherKind || candidate.otherDetails) continue;
     if ((candidate.channel ?? null) !== (args.channel ?? null)) continue;
     if ((candidate.stampKey ?? null) !== (args.stampKey ?? null)) continue;
@@ -137,7 +141,7 @@ export const getNearDupCandidates = internalQuery({
       memoryId: v.id("crystalMemories"),
       sideId: v.id("crystalMemoryEmbeddings"),
     })),
-    /** The new memory, compared with each hit by statesDistinctFact. */
+    /** The new memory, compared with each hit by sameStoredMemory. */
     memoryId: v.id("crystalMemories"),
   },
   handler: async (ctx, args): Promise<NearDupCandidate[]> => {
@@ -146,7 +150,6 @@ export const getNearDupCandidates = internalQuery({
     }
     const candidates: NearDupCandidate[] = [];
     const incoming = await ctx.db.get(args.memoryId);
-    const incomingFact = incoming && { title: incoming.title, text: getMemoryEffectiveText(incoming) };
     for (const hit of args.scoredHits) {
       // The side ID is the exact row returned by vectorSearch. Reading it and
       // its parent in one query transaction proves this candidate still
@@ -161,6 +164,7 @@ export const getNearDupCandidates = internalQuery({
         String(memory.knowledgeBaseId ?? "") !== String(side.knowledgeBaseId ?? "")
       ) continue;
       const effectiveText = getMemoryEffectiveText(memory);
+      const [canonical, duplicate] = incoming && memory.createdAt > incoming.createdAt ? [incoming, memory] : [memory, incoming];
       candidates.push({
         id: String(memory._id),
         sideId: String(side._id),
@@ -170,14 +174,14 @@ export const getNearDupCandidates = internalQuery({
         isKbChunk: Boolean(memory.knowledgeBaseId),
         createdAt: memory.createdAt,
         effectiveTextHash: await sha256Hex(effectiveText),
+        accessCount: memory.accessCount,
         stampKey: agentStampKey(memory.metadata),
         otherProject: !inSameProject(memory, incoming),
         // Extraction names kinds by guesswork; a person or an agent chose them.
-        otherKind: Boolean(incoming) && !incoming!.extractionRunId &&
-          (memory.store !== incoming!.store || memory.category !== incoming!.category),
-        distinctFact: !incomingFact || statesDistinctFact(incomingFact, { title: memory.title, text: effectiveText }) ||
-          contentIndentShape(incoming!) !== contentIndentShape(memory),
-        otherDetails: Boolean(incoming) && losesDetails(memory, incoming!),
+        otherKind: Boolean(duplicate) && !duplicate!.extractionRunId &&
+          (canonical!.store !== duplicate!.store || canonical!.category !== duplicate!.category),
+        otherText: !incoming || !sameStoredMemory(incoming, memory),
+        otherDetails: Boolean(duplicate) && losesDetails(canonical!, duplicate!),
       });
     }
     return candidates;
@@ -200,7 +204,9 @@ export const mergeNearDuplicateMemory = internalMutation({
     score: v.optional(v.number()),
     expectedDuplicateEffectiveTextHash: v.string(),
     expectedCanonicalEffectiveTextHash: v.string(),
-    expectedCanonicalSideId: v.id("crystalMemoryEmbeddings"),
+    /** The vector row that was scored: the canonical's, or the duplicate's when the newer hit is merged into the incoming row. */
+    expectedCanonicalSideId: v.optional(v.id("crystalMemoryEmbeddings")),
+    expectedDuplicateSideId: v.optional(v.id("crystalMemoryEmbeddings")),
   },
   handler: async (ctx, args) => {
     if (args.canonicalId === args.duplicateId) {
@@ -231,7 +237,6 @@ export const mergeNearDuplicateMemory = internalMutation({
     }
     // The duplicate's trigger rows are deleted below, and its metadata is archived with it.
     if (losesDetails(canonical, duplicate)) return { merged: false, reason: "other_details" };
-    if (contentIndentShape(canonical) !== contentIndentShape(duplicate)) return { merged: false, reason: "distinct_fact" };
     if (
       await sha256Hex(getMemoryEffectiveText(duplicate)) !==
       args.expectedDuplicateEffectiveTextHash
@@ -244,15 +249,24 @@ export const mergeNearDuplicateMemory = internalMutation({
     ) {
       return { merged: false, reason: "stale_canonical_effective_text" };
     }
-    const canonicalSide = await ctx.db.get(args.expectedCanonicalSideId);
+    const [scoredSideId, scored] = args.expectedCanonicalSideId
+      ? [args.expectedCanonicalSideId, canonical]
+      : [args.expectedDuplicateSideId, duplicate];
+    const scoredSide = scoredSideId && await ctx.db.get(scoredSideId);
     if (
-      !canonicalSide ||
-      String(canonicalSide.memoryId) !== String(args.canonicalId) ||
-      canonicalSide.userId !== args.userId ||
-      String(canonicalSide.knowledgeBaseId ?? "") !== String(canonical.knowledgeBaseId ?? "")
+      !scoredSide ||
+      String(scoredSide.memoryId) !== String(scored._id) ||
+      scoredSide.userId !== args.userId ||
+      String(scoredSide.knowledgeBaseId ?? "") !== String(scored.knowledgeBaseId ?? "")
     ) {
       return { merged: false, reason: "stale_canonical_vector" };
     }
+    if (duplicate.accessCount > 0 || canonical.createdAt > duplicate.createdAt) return { merged: false, reason: "stale_row" };
+    if (!inSameProject(canonical, duplicate)) return { merged: false, reason: "other_project" };
+    if (!duplicate.extractionRunId && (canonical.store !== duplicate.store || canonical.category !== duplicate.category)) {
+      return { merged: false, reason: "other_kind" };
+    }
+    if (!sameStoredMemory(duplicate, canonical)) return { merged: false, reason: "distinct_fact" };
 
     const now = Date.now();
     // Each tag once whatever its case, spelled as the canonical has it (exactDuplicate.ts unionTags).
@@ -363,6 +377,7 @@ export async function checkAndMergeNearDuplicate(
     archived: boolean;
     knowledgeBaseId?: Id<"knowledgeBases">;
     accessCount: number;
+    createdAt?: number;
     extractionSessionKey?: string;
     extractionRunId?: string;
   },
@@ -379,7 +394,7 @@ export async function checkAndMergeNearDuplicate(
 
   const recordOutcome = async (
     outcome: "hit" | "miss",
-    details: { reason?: string; canonicalId?: Id<"crystalMemories">; score?: number } = {},
+    details: { reason?: string; canonicalId?: Id<"crystalMemories">; memoryId?: Id<"crystalMemories">; score?: number } = {},
   ) => {
     if (options.repeated && outcome === "miss") return;
     await ctx.runMutation(internal.crystal.writeDedupe.recordNearDedupeOutcome, {
@@ -387,7 +402,7 @@ export async function checkAndMergeNearDuplicate(
       channel: memory.channel,
       sessionKey: memory.extractionSessionKey,
       runId: memory.extractionRunId,
-      memoryId: memory._id,
+      memoryId: details.memoryId ?? memory._id,
       outcome,
       reason: details.reason,
       canonicalId: details.canonicalId,
@@ -446,6 +461,28 @@ export async function checkAndMergeNearDuplicate(
   const expectedCanonicalSideId = canonicalCandidate?.sideId as Id<"crystalMemoryEmbeddings"> | undefined;
   if (!expectedCanonicalSideId) {
     await recordOutcome("miss", { reason: "stale_canonical_vector" });
+    return { merged: false };
+  }
+  if (canonicalCandidate!.createdAt > (memory.createdAt ?? Infinity)) {
+    if (canonicalCandidate!.accessCount) {
+      await recordOutcome("miss", { reason: "newer_duplicate_accessed" });
+      return { merged: false };
+    }
+    const absorbed = (await ctx.runMutation(internal.crystal.writeDedupe.mergeNearDuplicateMemory, {
+      userId: memory.userId,
+      canonicalId: memory._id,
+      duplicateId: canonicalId,
+      score: pick.score,
+      expectedDuplicateEffectiveTextHash: expectedCanonicalEffectiveTextHash,
+      expectedCanonicalEffectiveTextHash: expectedEffectiveTextHash,
+      expectedDuplicateSideId: expectedCanonicalSideId,
+    })) as { merged: boolean; reason?: string };
+    if (!absorbed.merged) {
+      await recordOutcome("miss", { reason: absorbed.reason ?? "merge_rejected" });
+      return { merged: false };
+    }
+    await recordOutcome("hit", { canonicalId: memory._id, memoryId: canonicalId, score: pick.score });
+    console.log("[near-dedupe] merged=1");
     return { merged: false };
   }
   const result = (await ctx.runMutation(internal.crystal.writeDedupe.mergeNearDuplicateMemory, {

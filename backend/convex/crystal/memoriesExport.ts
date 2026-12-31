@@ -112,6 +112,7 @@ export const listMemoriesForExport = internalQuery({
         confidence: memory.confidence,
         archived: memory.archived,
         createdAt: memory.createdAt,
+        ...(memory.contentUpdatedAt !== undefined ? { contentUpdatedAt: memory.contentUpdatedAt } : {}),
         lastAccessedAt: memory.lastAccessedAt,
       })),
       cursor: page.continueCursor,

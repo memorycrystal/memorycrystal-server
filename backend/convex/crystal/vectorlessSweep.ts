@@ -12,7 +12,7 @@ export const MAXIMUM_BYTES_READ = 512 * 1024;
 // Legacy-size planning bound: 10 * (40 KiB memory + TWO 50 KiB sides).
 export const EMBED_DELAY_MS = 100;
 type Classification = "covered" | "vectorless" | "inline_only" | "duplicate_side" | "archived_or_inactive" | "empty_text";
-async function classify(ctx: QueryCtx, row: Doc<"crystalMemories"> | null): Promise<Classification> {
+export async function classify(ctx: QueryCtx, row: Doc<"crystalMemories"> | null): Promise<Classification> {
   if (!row || row.archived === true || row.embeddingSource === "none") return "archived_or_inactive";
   // Same bounded lookup as getMemoryVector; duplicates are counted, not thrown.
   const sides = await ctx.db.query("crystalMemoryEmbeddings")

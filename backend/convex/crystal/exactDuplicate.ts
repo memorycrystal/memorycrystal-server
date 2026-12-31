@@ -1,6 +1,6 @@
 import { agentStampKey, normalizeAgentStamp } from "./agentStamp";
-import { statesDistinctFact } from "./distinctFacts";
-import { getMemoryProjectId, normalizeProjectId } from "./recallEngine/sourceRole";
+import { isSameMemory } from "./sameMemory";
+import { getMemoryProjectKey, normalizeProjectId } from "./recallEngine/sourceRole";
 import { MAX_TAGS } from "./writeInput";
 
 /**
@@ -8,7 +8,7 @@ import { MAX_TAGS } from "./writeInput";
  * and a merge into a memory without a project would show that project's tags to every other one.
  */
 export function inSameProject(memory: { metadata?: string }, other: { metadata?: string } | null): boolean {
-  return getMemoryProjectId(memory) === getMemoryProjectId(other);
+  return getMemoryProjectKey(memory) === getMemoryProjectKey(other);
 }
 
 /** The tags of two memories together, each once whatever its case, spelled as it was first seen. */
@@ -81,8 +81,8 @@ export function holdsDetailsOf(
  * First active row in index order (oldest first) whose stamp key equals the
  * write. The equal-key range is read to the end: other stamps are not a bound.
  * userId stays in the index prefix, so another user's row is never a match.
- * The hash ignores the title and upper/lower case, so a row that differs in a
- * way that matters (another person in the title, `-p` and `-P`) is not a match.
+ * The hash ignores the title and upper/lower case; isSameMemory then demands the
+ * same title and text.
  */
 export async function findSameStampExactDuplicate(
   ctx: any,
@@ -117,7 +117,7 @@ export async function findSameStampExactDuplicate(
       (args.metadata === undefined || inSameProject(doc, { metadata: args.metadata })) &&
       (args.tags === undefined || unionTags(doc.tags, args.tags).length <= Math.max(MAX_TAGS, doc.tags?.length ?? 0)) &&
       (args.details === undefined || holdsDetailsOf(doc, args.details)) &&
-      !statesDistinctFact({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
+      isSameMemory({ title: args.title, text: args.content }, { title: doc.title, text: doc.content })
     ) return doc;
   }
   return null;

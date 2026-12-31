@@ -8,21 +8,25 @@
  */
 import { STOPWORDS } from "./recallEngine/queryAnalysis";
 
-const CHANGE = /\b(?:(?:has |have |was |were |is |are |been )?(?:changed|moved|switched|replaced|renamed|updated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended|cancell?ed|discontinued|stopped|ended|dropped|rebranded)|became|becomes|replac(?:es|ing)|no more|after the (?:rebrand|move|merger|switch|migration)|no longer|not anymore|any ?more|instead of|as of|from now on|now|new|taken over|took over|takes over)\b/i;
+const CHANGE = /\b(?:(?:has |have |was |were |is |are |been )?(?:changed|moved|switched|replaced|renamed|updated|upgraded|downgraded|migrated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended|cancell?ed|discontinued|stopped|ended|dropped|rebranded)|became|becomes|replac(?:es|ing)|no more|after the (?:rebrand|move|merger|switch|migration)|no longer|not anymore|any ?more|instead of|as of|from now on|now|new|taken over|took over|takes over|hand(?:ed|s) over to|hand(?:ed|s) (?:over )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:over )?to|pass(?:ed|es) (?:on )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:on )?to|succeed(?:ed|s) (?!(?:in|at|with|on|by|for|to|after)\b)\p{L}+|jetzt|nicht mehr|stattdessen|ab sofort|nu|niet meer|voortaan|in plaats van|maintenant|désormais|dorénavant|au lieu de|ahora|ya no|en lugar de|en vez de|adesso|non (?:[\p{L}'’]+ ){0,2}più|invece)(?![\p{L}\p{N}_])/iu;
 
 /** Words that say that something changed, or when. They are not the subject. */
 const NOT_SUBJECT = new Set([
   "new", "now", "change", "changed", "moved", "move", "switched", "replaced", "renamed", "updated", "update", "rescheduled",
   "postponed", "relocated", "raised", "lowered", "increased", "reduced", "extended", "longer", "instead", "anymore",
   "current", "latest", "old", "previous", "note", "info", "details", "became", "becomes", "replaces", "replacing", "cancelled",
-  "canceled", "discontinued", "stopped", "ended", "dropped", "more",
+  "canceled", "discontinued", "stopped", "ended", "dropped", "more", "upgraded", "downgraded", "migrated", "jetzt", "stattdessen",
+  "sofort", "nu", "voortaan", "maintenant", "désormais", "dorénavant", "ahora", "adesso", "invece",
 ]);
+
+const NEGATED_CHANGE = /\b(?:not|never|\p{L}+n['’]t)\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:changed|moved|switched|replaced|renamed|updated|upgraded|downgraded|migrated|rescheduled|postponed|relocated|raised|lowered|increased|reduced|extended)\b/iu;
 
 /** A proposal, a rejected idea or an open question changes nothing yet: the older memory still holds. */
 const PROPOSAL = /\b(?:propos(?:al|als|ed|es|ing)|suggest(?:ion|ed|s|ing)|idea|draft|considering|undecided|rejected|declined|turned down|voted (?:down|against)|(?:not|nothing|never)(?: \w+){0,2} (?:decided|approved|agreed|confirmed|final)|(?:thinking|thought) (?:of|about)|(?:look|looked|looking) (?:at|into|for)|plan(?:s|ning)? to)\b/i;
 
 /** These words leave open only the change that they stand next to. */
-const MAYBE = /\b(?:maybe|perhaps|possibly|might|may|could|would|should|if)\b/i;
+const MAYBE = /\b(?:maybe|perhaps|possibly|might|could|would|should|if)\b/i;
+const MAY = /\b(?:may|MAY)\b|(?:^|[:;])\W*May\s+\p{Ll}+\b(?!\s*:)/u;
 const MAYBE_CHANGE = /\b(?:chang(?:e|ing)|mov(?:e|ing)|switch(?:ing)?|replac(?:e|ing)|renam(?:e|ing))\b/i;
 
 /** The share of the shorter title's words, or of the older text's words, that the newer memory must also have. */
@@ -47,16 +51,20 @@ function subjectWords(text: string): Set<string> {
 const MAX_UPDATE_CHARS = 500;
 
 /** The parts of the memory that say that something changed: its title, or single sentences. */
-function changeStatements({ title, text }: DatedText): Set<string> {
+function changeSentences({ title, text }: DatedText): string[] {
   const sentences = text.length > MAX_UPDATE_CHARS ? [] : text.split(/(?<=[.!?;])\s+|\n+/);
-  return subjectWords([title, ...sentences].filter((part) => CHANGE.test(part)).join("\n"));
+  return [title, ...sentences].filter((part) => CHANGE.test(part) && !/\?\s*$/.test(part) && !NEGATED_CHANGE.test(part));
+}
+
+function changeStatements(memory: DatedText): Set<string> {
+  return subjectWords(changeSentences(memory).join("\n"));
 }
 
 /** True when the memory only considers, proposes or rejects a change. */
 function isOnlyProposal({ title, text }: DatedText): boolean {
   if (text.length > MAX_UPDATE_CHARS) return false;
   return PROPOSAL.test(`${title}\n${text}`) ||
-    [title, ...text.split(/(?<=[.!?;])\s+|\n+/)].some((part) => MAYBE.test(part) && (CHANGE.test(part) || MAYBE_CHANGE.test(part)));
+    [title, ...text.split(/(?<=[.!?;])\s+|\n+/)].some((part) => (MAYBE.test(part) || MAY.test(part)) && (CHANGE.test(part) || MAYBE_CHANGE.test(part)));
 }
 
 /** "Room A" and "Room B", "Kiosk 1" and "Kiosk 2", "Q3" and "Q4": a letter or small number that tells two things apart. */
@@ -73,6 +81,22 @@ function labelsOf(title: string): Set<string> {
     .map(([label]) => label.toLowerCase()));
 }
 
+/** A record code that starts with letters, "PO-7714", "HO-88-1201", "web-03", or a plain number, "5521", "2026-118", "2026/118"; not a date. */
+const RECORD = /(?<![\p{L}\p{N}-])(?:(?!V-?\d)[A-Z]{1,5}-?\d{2,}(?:-\d+)*|\p{Ll}{2,8}-(?!(?:19|20)\d\d(?!\d))\d{2,}|(?!\d{1,2}[-/](?:19|20)\d\d(?!\d))(?:\d{2,}[-/]\d{3,}|\d{3,}))(?![\p{L}\p{N}]|[.,:/-]\d)/gu;
+const recordKey = (record: string) => record.replace(/-/g, "").toUpperCase();
+const isYear = (record: string) => /^(?:19|20)\d\d$/.test(record);
+/** ISO 4217 currency codes. */
+const CURRENCY = `(?:AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHF|CLP|CNY|COP|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|UYU|UZS|VES|VND|VUV|WST|XAF|XCD|XCG|XOF|XPF|YER|ZAR|ZMW|ZWG|ZWL)`;
+const CURRENCY_WORD = new RegExp(String.raw`^${CURRENCY}$`, "i");
+const CURRENCY_AMOUNT = new RegExp(String.raw`^${CURRENCY}(?:\d|-\d+(?:-\d+)?$)`, "i");
+/** A unit right after a number makes it an amount: "4200 dollars", "500 requests", "4200 a month", "4200 pro Monat". */
+const UNIT_AFTER = new RegExp(String.raw`^\s*(?:\p{Sc}|%|${CURRENCY}(?![\p{L}\p{N}])|(?:(?:a|an|per|par|pro|al|im|au)\s+)?(?:percent|prozent|por ?ciento|pour ?cent|dollars?|euros?|pounds?|francs?|kronor|kroner|kr|requests?|runs?|seats?|items?|units?|pieces?|people|persons?|personen|personnes|personas|days?|weeks?|months?|years?|hours?|minutes?|seconds?|tage?n?|wochen?|monate?n?|jahre?n?|stunden?|jours?|semaines?|mois|ans?|heures?|d[ií]as?|semanas?|mes(?:es)?|años?|horas?|calendar|metres?|meters?|kg|km|cm|mm|gb|mb|tb|kb|kwh|kw|sq|square)(?![\p{L}\p{N}]))`, "iu");
+/** A word right before a number that makes it a value: "rent 4200", "port 8080", "still 4200". */
+const RECORD_VALUE_WORD = /^(?:port|ports|version|ver|v|year|years|quota|allowance|cap|capacity|salary|balance|deposit|amount|no|number|still|again|exactly|until|since|before|after|around|about|over|under|than|per|plus|minus|times|x)$/i;
+const wordBefore = (text: string) => /(\p{L}+)\s+$/u.exec(text)?.[1].toLowerCase();
+const valueWord = (word: string) => VALUE_BEFORE_LABEL.test(word) || RECORD_VALUE_WORD.test(word) || CURRENCY_WORD.test(word);
+const recordsIn = ({ title, text }: DatedText) => new Set([...`${title}\n${text}`.matchAll(RECORD)].map((match) => recordKey(match[0])));
+
 /** True when both titles carry a label, and not the same one. */
 function nameSiblings(a: DatedText, b: DatedText): boolean {
   const left = labelsOf(a.title);
@@ -80,8 +104,44 @@ function nameSiblings(a: DatedText, b: DatedText): boolean {
   return left.size > 0 && right.size > 0 && ([...left].some((label) => !right.has(label)) || [...right].some((label) => !left.has(label)));
 }
 
+const wordAfter = (text: string) => /^\s+(\p{L}+)/u.exec(text)?.[1].toLowerCase();
+
+/** The bare numbers of a title, each with the word right before it: "Customer 5521 discount" has customer 5521. */
+function titleNumbers(title: string): { word: string; number: string }[] {
+  return [...title.matchAll(RECORD)].flatMap((match) => {
+    const word = wordBefore(title.slice(0, match.index));
+    const plain = !/\p{L}/u.test(match[0]) && !isYear(match[0]) && word !== undefined && !valueWord(word) &&
+      !UNIT_AFTER.test(title.slice(match.index + match[0].length));
+    return plain ? [{ word, number: match[0] }] : [];
+  });
+}
+
+/**
+ * True when the question names a record that the older memory holds and the newer one does not. A code that starts with letters
+ * is a record unless it is a currency and an amount ("USD4200", "EUR40-60"). A bare number is one only when both titles carry a number
+ * after the same word, the numbers differ, and the question has that word with the older title's number and goes on
+ * differently, with no unit after it: "What discount does customer 5521 get?" for "Customer 5521 discount" and
+ * "Customer 5530 discount".
+ */
+export function askedRecordOnlyIn(query: string, older: DatedText, newer: DatedText): boolean {
+  const newerTitle = titleNumbers(newer.title);
+  const olderTitle = titleNumbers(older.title).filter(({ word, number }) =>
+    newerTitle.some((other) => other.word === word && other.number !== number));
+  const asked = [...query.matchAll(RECORD)].filter((match) => {
+    if (/\p{L}/u.test(match[0])) return !CURRENCY_AMOUNT.test(match[0]);
+    const word = wordBefore(query.slice(0, match.index));
+    const rest = query.slice(match.index + match[0].length);
+    const after = wordAfter(rest);
+    return !UNIT_AFTER.test(rest) && olderTitle.some((place) => place.word === word && place.number === match[0] &&
+      (after === undefined || wordAfter(older.title.slice(older.title.indexOf(match[0]) + match[0].length)) !== after));
+  }).map((match) => recordKey(match[0]));
+  if (asked.length === 0) return false;
+  const [inOlder, inNewer] = [recordsIn(older), recordsIn(newer)];
+  return asked.some((record) => inOlder.has(record) && !inNewer.has(record));
+}
+
 /** Words that take a value away, or put another one in its place. */
-const LEAVES_VALUE = /\b(?:from|no|not|never|longer|without|left|leaves|quit|until|was|were|used to|previous(?:ly)?|former(?:ly)?|old|chang(?:ed|es)|replac\w*|switch\w*|moved|instead|rather than|cancell?ed|stopped|ended|dropped|discontinued)\b|n['’]t\b|->|→/i;
+const LEAVES_VALUE = /\b(?:from|no|not|cannot|never|longer|without|left|leaves|quit|until|was|were|used to|previous(?:ly)?|former(?:ly)?|old|chang(?:ed|es)|replac\w*|switch\w*|moved|instead|rather than|cancell?ed|stopped|ended|dropped|discontinued|hand(?:ed|s) over to|hand(?:ed|s) (?:over )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:over )?to|pass(?:ed|es) (?:on )?(?:[\p{L}'’-]+ ){0,3}?(?:role|duty|duties|job|post|position|responsibilit(?:y|ies)|ownership|lead|reins|baton|seat|title|chair|watch|shift) (?:on )?to|succeed(?:ed|s) (?!(?:in|at|with|on|by|for|to|after)\b)\p{L}+)\b|n['’]t\b|->|→|(?<!\p{L})(?:nicht mehr|niet meer|ya no|non (?:[\p{L}'’]+ ){0,2}più|stattdessen|in plaats van|au lieu de|en lugar de|en vez de|invece)(?!\p{L})/iu;
 
 const digitsOf = (words: Iterable<string>) => [...words].filter((word) => /\d/.test(word));
 
@@ -227,8 +287,29 @@ const ALREADY_SAID = /^(?:is|are|was|were|has|have|had|will|costs?|equals|:|=|i|
 /** "The router in Oslo", "the contract with Fennel": the word that ties a name to the subject. */
 const TIES_TO_SUBJECT = /^(?:in|at|on|for|of|with)$/;
 const ARTICLE = /^(?:the|our|my|your|their|his|her|a|an)$/;
+const PARTICLE = /^(?:van|von|der|den|de|da|di|del|della|du|des|la|le|ter|ten|bin|ibn|al|el|dos|das|do)$/;
 
 type Slot = { at: number; left: string[]; right: string[] };
+
+const OPPOSITE = new Map([["before", "after"], ["above", "below"], ["with", "without"], ["first", "last"]].flatMap(([a, b]) => [[a, b], [b, a]]));
+const NEGATED_FORM: Readonly<Record<string, string>> = { cannot: "can", "can't": "can", "won't": "will", "shan't": "shall" };
+const polarityWords = (words: string[]) => {
+  let negations = 0;
+  const rest = words.map((word) => word.toLowerCase().replace(/’/g, "'")).flatMap((word) => {
+    if (NEGATION.has(word) && word !== "cannot") return negations++, [];
+    const plain = NEGATED_FORM[word] ?? (word.endsWith("n't") ? word.slice(0, -3) : undefined);
+    if (plain !== undefined) negations++;
+    const base = plain ?? word;
+    return /^(?:do|does|did)$/.test(base) ? [] : [base];
+  });
+  return { negations, rest: rest.join(" ") };
+};
+const flips = ({ left, right }: Slot) => {
+  if (left.length === 1 && right.length === 1 && OPPOSITE.get(left[0].toLowerCase()) === right[0].toLowerCase()) return true;
+  const [a, b] = [polarityWords(left), polarityWords(right)];
+  return a.rest === b.rest && a.negations % 2 !== b.negations % 2;
+};
+const GIVEN = /^(?:gave|sent|lent|sold|paid|mailed|emailed|shipped|delivered|issued|awarded|showed|told|wrote|brought|offered)$/;
 
 /** Where two sentences differ, in order. `at` counts the shared words before the slot. */
 function differences(a: string[], b: string[]): { shared: string[]; slots: Slot[] } {
@@ -265,21 +346,36 @@ function differences(a: string[], b: string[]): { shared: string[]; slots: Slot[
 function describeDifferentSubjects(newer: DatedText, older: DatedText): boolean {
   if (CHANGE.test(newer.text) || newer.text.length > MAX_UPDATE_CHARS || older.text.length > MAX_UPDATE_CHARS) return false;
   const [a, b] = [newer, older].map(({ text }) =>
-    text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0].match(/[\p{L}\p{N}]+(?:['’.,:@/_-]+[\p{L}\p{N}]+)*|[:=]/gu) ?? []);
+    text.normalize("NFKC").trim().split(/(?<=[.!?;])\s+|\n+/)[0].match(/(?<![\p{L}\p{N}])\p{L}(?:\+\+|#)(?![\p{L}\p{N}])|[\p{L}\p{N}]+(?:['’.,:@/_-]+[\p{L}\p{N}]+)*|[:=]/gu) ?? []);
   const { shared, slots } = differences(a, b);
+  const capitals = new Set([...a.slice(1), ...b.slice(1)].filter((word) => /^\p{Lu}/u.test(word)).map((word) => word.toLowerCase()));
   const names = (words: string[], pattern: RegExp) =>
     words.some((word) => pattern.test(word) && !VALUE_WORD.test(word.toLowerCase()) && !STOPWORDS.has(word.toLowerCase()));
+  if (slots.some(flips) && slots.some((slot) => !flips(slot) && names(slot.left, /\p{L}/u) && names(slot.right, /\p{L}/u))) return true;
   return slots.some((slot, index) => {
     if (!names(slot.left, /\p{L}/u) || !names(slot.right, /\p{L}/u)) return false;
     const before = shared.slice(0, slot.at);
     const tie = ARTICLE.test(before[before.length - 1] ?? "") ? before[before.length - 2] : before[before.length - 1];
+    let lead = before.length;
+    const particlesAfterName = (end: number) => {
+      let start = end;
+      while (start > 0 && PARTICLE.test(before[start - 1])) start--;
+      return start < end && capitals.has(before[start - 1] ?? "");
+    };
+    while (lead > 0 && !ARTICLE.test(before[lead - 1]) && (capitals.has(before[lead - 1]) || particlesAfterName(lead))) lead--;
+    const nameTie = ARTICLE.test(before[lead - 1] ?? "") ? before[lead - 2] : before[lead - 1];
+    const given = before.findIndex((word) => GIVEN.test(word));
+    const handedTo = nameTie === "to" && given >= 0 && !/^(?:is|are|was|were|be|been|being|gets?|got)$/.test(before[given - 1] ?? "");
+    if ((/^(?:for|of)$/.test(nameTie ?? "") || handedTo) && names(slot.left, /^\p{Lu}/u) && names(slot.right, /^\p{Lu}/u)) return true;
     // A date is not a second value: "Ana leads the team since May".
+    const rest = shared.slice(slot.at, slots[index + 1]?.at ?? shared.length);
+    const modifiesHead = rest.length > 1 && !capitals.has(rest[0]) &&
+      (!DIVIDES.test(rest[0]) || rest.slice(1).some((word) => /^(?:is|are|was|were|has|have|had|will)$/.test(word)));
     const values = slots.filter((other, position) => position !== index && other.left.length > 0 && other.right.length > 0 &&
-      !/^(?:since|from|until|starting)$/.test(shared[other.at - 1] ?? ""));
+      (modifiesHead || !/^(?:since|from|until|starting)$/.test(shared[other.at - 1] ?? "")));
     if (before.some((word) => ALREADY_SAID.test(word))) {
       return /^(?:for|of)$/.test(tie ?? "") && values.length > 0 && names(slot.left, /^\p{Lu}/u) && names(slot.right, /^\p{Lu}/u);
     }
-    const rest = shared.slice(slot.at, slots[index + 1]?.at ?? shared.length);
     if (!rest.some((word) => DIVIDES.test(word)) || /^(?:from|to|by)$/.test(tie ?? "")) return false;
     if (TIES_TO_SUBJECT.test(tie ?? "")) return true;
     return values.length > 0 && !(/^(?:is|are|was|were)$/.test(rest[0]) && ARTICLE.test(rest[1] ?? ""));

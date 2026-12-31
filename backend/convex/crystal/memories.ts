@@ -20,6 +20,7 @@ import { reinforceOnRecall } from "./decayModel";
 import { deleteMemoryVector, syncMemoryVectorRecallScope, upsertMemoryVector } from "./memoryVectors";
 import { scheduleMemoryEmbedding } from "./embedRetry";
 import { localIndexAcceptsCallerVectors } from "./localEmbeddings";
+import { moveKnowledgeBaseCounters } from "./knowledgeBases";
 import {
   archiveMemoryAndSyncCleanupProjection,
   deleteCleanupProjectionForMemory,
@@ -707,6 +708,7 @@ export const updateMemory = mutation({
     if (args.category !== undefined) patch.category = args.category;
     if (args.title !== undefined) patch.title = args.title;
     if (args.content !== undefined) patch.content = args.content;
+    if (contentChanged || titleChanged) patch.contentUpdatedAt = editNow;
     if (args.metadata !== undefined) {
       patch.metadata = preservedMetadataOrThrow(existing.metadata, args.metadata);
     }
@@ -775,6 +777,7 @@ export const updateMemory = mutation({
     } else {
       await patchMemoryAndSyncCleanupProjection(ctx, existing, patch, editNow);
     }
+    await moveKnowledgeBaseCounters(ctx, existing, { ...existing, archived: nextArchived, content: args.content ?? existing.content }, editNow);
     if (args.channel !== undefined && !refreshDerived && args.archived !== true) {
       await syncMemoryVectorRecallScope(ctx, args.memoryId);
     }
@@ -839,6 +842,7 @@ export const forgetMemory = mutation({
       await deleteCleanupProjectionForMemory(ctx, args.memoryId);
       await deleteMemoryVector(ctx, args.memoryId);
       await ctx.db.delete(args.memoryId);
+      await moveKnowledgeBaseCounters(ctx, existing, null);
       await applyDashboardTotalsDelta(ctx, existing.userId, {
         totalMemoriesDelta: -1,
         activeMemoriesDelta: wasArchived ? 0 : -1,
@@ -868,6 +872,7 @@ export const forgetMemory = mutation({
     );
 
     if (!wasAlreadyArchived) {
+      await moveKnowledgeBaseCounters(ctx, existing, { ...existing, archived: true }, archivedAt);
       await applyDashboardTotalsDelta(
         ctx,
         existing.userId,

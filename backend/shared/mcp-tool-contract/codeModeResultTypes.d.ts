@@ -62,6 +62,8 @@ interface RecallResult {
   warnings?: unknown;
   /** Set when a call without channel found nothing: what it searched, and to repeat it with the chat's channel. */
   channelHint?: string;
+  /** How well the memories answer the query; the note says what to do when the answer is weak or none. */
+  diagnostics?: { coverage?: { quality: "strong" | "weak" | "none"; note?: string; missingTerms?: string[] } };
 }
 
 interface TraceResult {

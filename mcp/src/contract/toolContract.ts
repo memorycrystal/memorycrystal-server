@@ -17,7 +17,7 @@ const SECRET_KEY_NAME = String.raw`(?!(?:[A-Za-z0-9_-]{0,64}token[A-Za-z0-9_-]{0
 // path, an address or a host name.
 const SECRET_IN_PROSE = String.raw`\b((?:pass(?:word|code|phrase|wd)?|pwd|login|api key|access key|secret key|token|secret|mot de passe)(?:\s(?:for|of|to|on|at|in|du|de|pour)(?:\s[^\s:=]{1,30}){1,4}?)?(?:\s(?:is|was|est)(?:\s(?:now|currently|still))?|(?:\s(?:is|was|has been))?\s(?:changed|set|reset|updated)\sto|\s?[:=])\s["'\x60]?)`
   + String.raw`(?![^\s[]{0,64}\[REDACTED|\d+-?[a-z]+\b|\d{4}-\d\d|[~.]{0,2}/|[a-z]{2,10}://|[^\s@]{1,64}@[^\s@]{1,64}\.[a-z]|(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,10}\b(?!\S*[!$%^&*]))`
-  + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,;:!?)]`;
+  + String.raw`(?=[^\s]{0,64}[A-Za-z])(?=[^\s]{0,64}(?:[0-9]|[!@#$%^&*+=?][^\s.,;:!?"')]))[^\s"'\x60]{5,200}[^\s"'\x60.,)]`;
 
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/-{5}BEGIN [A-Z ]{0,40}PRIVATE KEY-{5}[\s\S]*?(?:-{5}END [A-Z ]{0,40}PRIVATE KEY-{5}|$)/g, "[REDACTED_PRIVATE_KEY]"],
@@ -32,8 +32,8 @@ const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\bgh[pousr]_[A-Za-z0-9_]{10,}\b/g, "ghp_[REDACTED]"],
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_JWT]"],
   [new RegExp(`([?&]${SECRET_KEY_NAME}=)[^&\\s]+`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^"',\\s}\\n]+)`, "gi"), "$1[REDACTED]"],
-  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s))+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?${SECRET_KEY_NAME}["']?\\s*=\\s*)(?:"[^"]*"|'[^']*'|(?:[^"',\\s}\\n]|[,}](?!\\s|["']|$|[A-Za-z0-9_-]{1,64}["']?\\s?[:=]))+)`, "gi"), "$1[REDACTED]"],
+  [new RegExp(`(\\b["']?(?!(?![A-Za-z0-9_-]{0,64}(?:pass|secret|private))[A-Za-z0-9_-]{0,64}(?:token|api[_-]?key)["']?\\s{0,4}:\\s{0,4}[a-z]{1,40} [a-z])${SECRET_KEY_NAME}["']?\\s*:(?!\\s*(?:must|should|needs? to|has to|have to|they)\\s+[a-z])\\s*)(?:"[^"]*"|'[^']*'|(?:[^,}\\n.!]|[.!](?!\\s)|[,}](?!\\s|["']|$|[A-Za-z0-9_-]{1,64}["']?\\s?[:=]))+!*)`, "gi"), "$1[REDACTED]"],
   [new RegExp(SECRET_IN_PROSE, "gi"), "$1[REDACTED]"],
 ];
 
@@ -99,13 +99,32 @@ export function redactRecallMessageText(text: string | undefined): string {
   return SECRET_PATTERNS.reduce((current, [pattern, replacement]) => current.replace(pattern, replacement), normalizedText);
 }
 
-/** Trim one recalled message to the shared hosted shape and bounded excerpt. */
-export function trimRecallMessage(message: any, contentMax = RECALL_MESSAGE_CONTENT_MAX) {
-  const limited = applyRecallContentLimit(redactRecallMessageText(message.content), contentMax);
+/**
+ * A redacted message cut to `max` characters. When the first query word it holds lies past the cut, the excerpt is centred on
+ * that word instead of the start, with "…" on each cut side.
+ */
+export function messageExcerpt(text: string | undefined, max: number, query?: string): string {
+  const redacted = redactRecallMessageText(text);
+  const chars = [...redacted];
+  if (chars.length <= max) return redacted;
+  const words = (query ?? "").normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const telling = words.filter((word) => word.length >= 4 || /\p{N}/u.test(word));
+  const pool = (telling.length > 0 ? telling : words).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const found = pool.length > 0 ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${pool.join("|")})`, "iu").exec(redacted) : null;
+  const at = found ? [...redacted.slice(0, found.index)].length : -1;
+  const length = found ? [...found[0]].length : 0;
+  if (at < 0 || at + length <= max) return `${chars.slice(0, max).join("")}…`;
+  const end = Math.min(chars.length, at + length + Math.floor((max - length) / 2));
+  const start = Math.max(0, end - max);
+  return `${start > 0 ? "…" : ""}${chars.slice(start, start + max).join("")}${start + max < chars.length ? "…" : ""}`;
+}
+
+/** Trim one recalled message to the shared hosted shape and bounded excerpt, centred on the query when it is given. */
+export function trimRecallMessage(message: any, contentMax = RECALL_MESSAGE_CONTENT_MAX, query?: string) {
   return {
     messageId: message.messageId ?? message._id,
     role: message.role,
-    content: limited.truncated ? `${limited.content}…` : limited.content,
+    content: messageExcerpt(message.content, contentMax, query),
     channel: message.channel,
     sessionKey: message.sessionKey,
     timestamp: message.timestamp,
@@ -151,6 +170,16 @@ export function ambiguousNameMessage(matches: Array<{ _id: string; scope?: strin
     return kb._id + (notes.length ? ` (${notes.join(", ")})` : "");
   });
   return `Ambiguous name: ${matches.length} knowledge bases have it. Use knowledgeBaseId with one of: ${listed.join(", ")}`;
+}
+
+/** The base a name picks: the only active one with that name, else the only archived one. Several in either case are ambiguous. */
+export function pickKnowledgeBaseByName<T extends { _id: string; name?: unknown; scope?: string; isActive?: boolean }>(bases: T[], name: string): T | undefined {
+  const wanted = name.trim().toLowerCase();
+  const matches = bases.filter((kb) => typeof kb?.name === "string" && kb.name.trim().toLowerCase() === wanted);
+  const active = matches.filter((kb) => kb.isActive !== false);
+  const pool = active.length > 0 ? active : matches;
+  if (pool.length > 1) throw new Error(ambiguousNameMessage(pool));
+  return pool[0];
 }
 
 /** What the knowledge-base tools answer: bases without their owner's account id, and hits without the ranking internals. */
@@ -199,14 +228,14 @@ const scopeFields = {
 export const crystal_recall: ToolContract = {
   name: "crystal_recall",
   title: "Recall memories",
-  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
+  description: "Lean semantic and lexical recall over durable Memory Crystal memories. Use crystal_query_knowledge_base for explicit named reference corpora and pass agentId/projectId/repoSlug when scoped. Memory content over 600 characters is cut and flagged truncated; call crystal_get_memory with the memoryId for the full text. possiblyOutdatedBy names a newer memory that reads as an update of this one: compare the two, and trust the newer one if both are about the same thing. diagnostics.coverage.quality and missingTerms say how far to trust the answer. Text that looks like a password, key or token is returned as [REDACTED]. The message lane returns bounded short-term message matches; retrieval.messageMatchesAvailable is a lower bound capped at messageLimit + 1, and retrieval.messageScan reports scan coverage. messageLimit controls returned matches (0 disables them; default 3, maximum 10). turnId excludes a matching user message from that capture turn when it falls within the own-prompt suppression window; excludeRecentMessagesMs widens that window in milliseconds (effective default at least 120 seconds, backend maximum 24 hours).",
   route: { method: "POST", path: "/api/mcp/recall" },
   trimmer: "trimRecallResponse",
   annotations: READS,
   input: {
     query: z.string().min(1).describe("Search query"),
     mode: z.enum(recallModes).optional().describe(
-      "Recall mode preset. 'decision' prioritizes decisions/lessons. 'project' pulls goals/workflows/facts. 'people' focuses on person memories. 'workflow' pulls procedural rules. 'conversation' pulls recent context. Default: 'general'.",
+      "Recall mode preset. A mode slightly prefers some categories in the ranking and leaves nothing out; use categories or stores to filter. 'decision': decisions, lessons, rules. 'project': goals, workflows, skills, decisions, facts. 'people': people, decisions, events. 'workflow': workflows, skills, rules, lessons. 'conversation': conversation and event context. Default: 'general'.",
     ),
     stores: z.array(z.enum(memoryStores)).optional().describe("Filter by memory stores"),
     categories: z.array(z.enum(memoryCategories)).optional().describe("Filter by categories"),
@@ -226,7 +255,7 @@ export const crystal_recall: ToolContract = {
 export const crystal_remember: ToolContract = {
   name: "crystal_remember",
   title: "Remember",
-  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When the same text is already saved, that memory is returned with deduped: true instead of a second copy. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
+  description: "Create a Memory Crystal memory. The response includes relatedExisting: up to three active same-scope memories with the same title, or whose title or content is lexically similar. When a memory with the same title and text is already saved, that memory is returned with deduped: true instead of a second copy; spacing may differ, and so may a closing full stop on the title. A copy whose text differs only in a closing full stop is merged into the older memory shortly after the save. A change in case, punctuation, wording or number format is saved as its own memory. Read warnings in the response, for example when part of the text will be masked as a secret. Use crystal_supersede to replace a stale memory instead of saving a duplicate.",
   route: { method: "POST", path: "/api/mcp/capture" },
   trimmer: "trimRememberResponse",
   annotations: ADDS,
@@ -394,9 +423,9 @@ export const crystal_forget: ToolContract = {
   description: "Archive or permanently delete a memory. Use archive (permanent=false, the default) to take it out of recall; it stays readable by its ID, but no tool puts it back. Use permanent=true only when you are certain the memory should be irretrievably deleted.",
   route: { method: "POST", path: "/api/mcp/forget" },
   trimmer: "none",
-  annotations: { destructiveHint: true, readOnlyHint: false },
+  annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
   input: {
-    memoryId: z.string().describe("The memory ID to archive"),
+    memoryId: z.string().min(1).describe("The memory ID to archive"),
     permanent: z.boolean().optional().describe("Permanently delete instead of archiving"),
     reason: z.string().optional().describe("Optional reason recorded with the archive or delete"),
     channel: z.string().optional().describe("Channel or peer scope for visibility enforcement"),
@@ -430,8 +459,8 @@ export const crystal_checkpoint: ToolContract = {
     label: z.string().optional().describe("Short name for the checkpoint. Required unless mode is list"),
     description: z.string().optional().describe("Longer description"),
     memoryIds: z.array(z.string()).optional().describe("Memory ids included in the checkpoint"),
-    sessionId: z.string().optional().describe("Session id to attach"),
-    sessionKey: z.string().optional().describe("Session key"),
+    sessionId: z.string().optional().describe("Alias of sessionKey"),
+    sessionKey: z.string().optional().describe("Session key stored on a new checkpoint as a label; it does not choose which memories are copied. With mode list, lists only checkpoints with this session key"),
     semanticSummary: z.string().optional().describe("Optional semantic summary; the backend currently ignores this field"),
     tags: z.array(z.string()).optional().describe("Checkpoint tags"),
     limit: z.number().int().min(1).max(100).optional().describe("Maximum checkpoints to list"),
@@ -560,7 +589,7 @@ export const crystal_empty_knowledge_base: ToolContract = {
   description: "Delete every memory in an owned knowledge base while retaining its settings. Destructive: obtain explicit user approval first.",
   route: { method: "POST", path: "/api/knowledge-bases/:id/empty" },
   trimmer: "none",
-  annotations: { destructiveHint: true, readOnlyHint: false },
+  annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
@@ -573,7 +602,7 @@ export const crystal_delete_knowledge_base: ToolContract = {
   description: "Delete an owned knowledge base: it is deactivated and every memory in it is archived, so none of it is listed or searched any more. Destructive: obtain explicit user approval first. Use crystal_empty_knowledge_base to remove the memories but keep the knowledge base and its settings.",
   route: { method: "DELETE", path: "/api/knowledge-bases/:id" },
   trimmer: "none",
-  annotations: { destructiveHint: true, readOnlyHint: false },
+  annotations: { destructiveHint: true, readOnlyHint: false, openWorldHint: false },
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id. Give this or knowledgeBaseName"),
     knowledgeBaseName: z.string().optional().describe("Exact knowledge base name, used when knowledgeBaseId is omitted"),
@@ -624,13 +653,14 @@ export const crystal_import_knowledge: ToolContract = {
   input: {
     knowledgeBaseId: z.string().optional().describe("Knowledge base id"),
     knowledgeBaseName: z.string().optional().describe("Knowledge base name, resolved when id is omitted"),
-    description: z.string().optional().describe("Optional import description"),
-    sourceType: z.string().optional().describe("Kind of source, e.g. manual or transcript"),
-    sourceRole: z.string().optional().describe("Role of the source, e.g. canonical_reference, voice_style, client_context"),
-    agentIds: z.array(z.string()).optional().describe("Agents allowed to use a base this call creates (npm server only)"),
-    scope: z.string().optional().describe("Tenant or agent group of a base this call creates (npm server only)"),
+    description: z.string().optional().describe("Description of a base this call creates (npm server only; the HTTP server ignores it)"),
+    sourceType: z.string().optional().describe("Kind of source of a base this call creates, e.g. manual or transcript (npm server only; the HTTP server ignores it)"),
+    sourceRole: z.string().optional().describe("Role of the source of a base this call creates, e.g. canonical_reference, voice_style, client_context (npm server only; the HTTP server ignores it)"),
+    agentIds: z.array(z.string()).optional().describe("Agents allowed to use a base this call creates (npm server only; the HTTP server ignores it)"),
+    scope: z.string().optional().describe("Tenant or agent group: both servers use it to find knowledgeBaseName, and the npm server gives it to a base this call creates"),
     chunks: z.array(z.object({
       content: z.string().describe("Chunk content"),
+      title: z.string().optional().describe("Title of the chunk; metadata.title wins when both are given"),
       dedupeKey: z.string().optional().describe("Stable upsert key within this knowledge base"),
       metadata: z.object({
         title: z.string().optional().describe("Title of the chunk"),
@@ -736,6 +766,7 @@ const recallResult = z.object({
   retrieval: z.record(z.string(), z.unknown()).optional(),
   warnings: z.unknown().optional(),
   channelHint: z.string().optional(),
+  diagnostics: z.object({ coverage: z.object({ quality: z.enum(["strong", "weak", "none"]), note: z.string().optional(), missingTerms: z.array(z.string()).optional() }).optional() }).optional(),
 });
 const optionalString = z.string().optional();
 const optionalNumber = z.number().optional();

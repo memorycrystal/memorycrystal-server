@@ -1,7 +1,7 @@
 import { enforceAccountRateLimit } from "./accountRateLimit";
 import { retryWriteConflicts } from "./writeConflicts";
 import { v, ConvexError } from "convex/values";
-import { action, internalAction, internalMutation, internalQuery, mutation, query } from "../_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx } from "../_generated/server";
 import { stableUserId } from "./auth";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -1190,6 +1190,13 @@ export const listKnowledgeBaseMemoriesPageInternal = internalQuery({
   },
 });
 
+function currentVersionFirst(rows: Array<{ _id: unknown; supersededByMemoryId?: unknown }>): void {
+  const ids = new Set(rows.map((row) => String(row._id)));
+  let current = rows.length - 1;
+  while (current > 0 && rows[current].supersededByMemoryId && ids.has(String(rows[current].supersededByMemoryId))) current -= 1;
+  if (current > 0) rows.unshift(...rows.splice(current, 1));
+}
+
 export const insertKnowledgeBaseChunkInternal = internalMutation({
   args: {
     knowledgeBaseId: v.id("knowledgeBases"),
@@ -1250,6 +1257,7 @@ export const insertKnowledgeBaseChunkInternal = internalMutation({
           )
           .collect()
       ).filter((m) => m.userId === args.userId && m.archived !== true);
+      currentVersionFirst(existing);
 
       if (existing.length > 0) {
         const primary = existing[0];
@@ -1448,6 +1456,7 @@ export const bulkInsertChunksInternal = internalMutation({
             )
             .collect()
         ).filter((m) => m.userId === args.userId && m.archived !== true);
+        currentVersionFirst(existing);
 
         if (existing.length > 0) {
           const primary = existing[0];
@@ -1618,18 +1627,32 @@ export const archiveKnowledgeBaseMemoryInternal = internalMutation({
     // (including via deleteKnowledgeBase) leaks 1 from memoryCount and N
     // chars from totalChars, so KB metadata drifts above the true count of
     // active chunks over time.
-    if (memory.knowledgeBaseId) {
-      const kb = await ctx.db.get(memory.knowledgeBaseId);
-      if (kb) {
-        await ctx.db.patch(memory.knowledgeBaseId, {
-          memoryCount: Math.max(0, (kb.memoryCount ?? 1) - 1),
-          totalChars: Math.max(0, (kb.totalChars ?? 0) - (memory.content?.length ?? 0)),
-          updatedAt: args.archivedAt,
-        });
-      }
-    }
+    await moveKnowledgeBaseCounters(ctx, memory, { ...memory, archived: true }, args.archivedAt);
   },
 });
+
+type KnowledgeBaseChunkState = Pick<Doc<"crystalMemories">, "knowledgeBaseId" | "archived" | "content"> | null;
+
+const activeShare = (state: KnowledgeBaseChunkState) => state && !state.archived ? [1, state.content?.length ?? 0] : [0, 0];
+
+export async function moveKnowledgeBaseCounters(
+  ctx: MutationCtx,
+  before: KnowledgeBaseChunkState,
+  after: KnowledgeBaseChunkState,
+  now: number = Date.now(),
+) {
+  const knowledgeBaseId = before?.knowledgeBaseId ?? after?.knowledgeBaseId;
+  const [countBefore, charsBefore] = activeShare(before);
+  const [countAfter, charsAfter] = activeShare(after);
+  if (!knowledgeBaseId || (countBefore === countAfter && charsBefore === charsAfter)) return;
+  const kb = await ctx.db.get(knowledgeBaseId);
+  if (!kb) return;
+  await ctx.db.patch(knowledgeBaseId, {
+    memoryCount: Math.max(0, (kb.memoryCount ?? 0) + countAfter - countBefore),
+    totalChars: Math.max(0, (kb.totalChars ?? 0) + charsAfter - charsBefore),
+    updatedAt: now,
+  });
+}
 
 export const applyKnowledgeBaseDashboardTotalsDeltaInternal = internalMutation({
   args: {
@@ -1685,16 +1708,7 @@ export const restoreKnowledgeBaseMemoryInternal = internalMutation({
 
     // Re-add the chunk to the KB counters that archival decremented, so metadata
     // returns to its pre-archive value.
-    if (memory.knowledgeBaseId) {
-      const kb = await ctx.db.get(memory.knowledgeBaseId);
-      if (kb) {
-        await ctx.db.patch(memory.knowledgeBaseId, {
-          memoryCount: (kb.memoryCount ?? 0) + 1,
-          totalChars: (kb.totalChars ?? 0) + (memory.content?.length ?? 0),
-          updatedAt: args.restoredAt,
-        });
-      }
-    }
+    await moveKnowledgeBaseCounters(ctx, memory, { ...memory, archived: false }, args.restoredAt);
   },
 });
 

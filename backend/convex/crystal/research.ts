@@ -858,7 +858,7 @@ export const semanticSearchInternal: any = internalAction({
       // ILL-1633: research vectors are partitioned by a caller-named model that the
       // local embedding profile cannot vouch for, so a profile embeds no research query.
       if (resolveLocalEmbeddingProfile()) {
-        throw new Error("Research query embedding is unavailable under CRYSTAL_EMBEDDING_PROFILE; pass an embedding and its model");
+        throw new Error("A semantic research query from text alone is not available on this server: its own search model makes no research vectors. Send embedding (3072 values) with its model, or query with kind items or runs.");
       }
       vector = await embedTextWithUserOpenRouter(ctx, args.query, {
         userId: args.userId, source: "research.semanticSearch",
