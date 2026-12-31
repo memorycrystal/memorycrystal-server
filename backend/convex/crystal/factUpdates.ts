@@ -81,11 +81,63 @@ function labelsOf(title: string): Set<string> {
     .map(([label]) => label.toLowerCase()));
 }
 
+/** A record code that starts with letters, "PO-7714", "HO-88-1201", "web-03", or a plain number, "5521", "2026-118", "2026/118"; not a date. */
+const RECORD = /(?<![\p{L}\p{N}-])(?:(?!V-?\d)[A-Z]{1,5}-?\d{2,}(?:-\d+)*|\p{Ll}{2,8}-(?!(?:19|20)\d\d(?!\d))\d{2,}|(?!\d{1,2}[-/](?:19|20)\d\d(?!\d))(?:\d{2,}[-/]\d{3,}|\d{3,}))(?![\p{L}\p{N}]|[.,:/-]\d)/gu;
+const recordKey = (record: string) => record.replace(/-/g, "").toUpperCase();
+const isYear = (record: string) => /^(?:19|20)\d\d$/.test(record);
+/** ISO 4217 currency codes. */
+const CURRENCY = `(?:AED|AFN|ALL|AMD|ANG|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND|BOB|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHF|CLP|CNY|COP|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|UYU|UZS|VES|VND|VUV|WST|XAF|XCD|XCG|XOF|XPF|YER|ZAR|ZMW|ZWG|ZWL)`;
+const CURRENCY_WORD = new RegExp(String.raw`^${CURRENCY}$`, "i");
+const CURRENCY_AMOUNT = new RegExp(String.raw`^${CURRENCY}(?:\d|-\d+(?:-\d+)?$)`, "i");
+/** A unit right after a number makes it an amount: "4200 dollars", "500 requests", "4200 a month", "4200 pro Monat". */
+const UNIT_AFTER = new RegExp(String.raw`^\s*(?:\p{Sc}|%|${CURRENCY}(?![\p{L}\p{N}])|(?:(?:a|an|per|par|pro|al|im|au)\s+)?(?:percent|prozent|por ?ciento|pour ?cent|dollars?|euros?|pounds?|francs?|kronor|kroner|kr|requests?|runs?|seats?|items?|units?|pieces?|people|persons?|personen|personnes|personas|days?|weeks?|months?|years?|hours?|minutes?|seconds?|tage?n?|wochen?|monate?n?|jahre?n?|stunden?|jours?|semaines?|mois|ans?|heures?|d[ií]as?|semanas?|mes(?:es)?|años?|horas?|calendar|metres?|meters?|kg|km|cm|mm|gb|mb|tb|kb|kwh|kw|sq|square)(?![\p{L}\p{N}]))`, "iu");
+/** A word right before a number that makes it a value: "rent 4200", "port 8080", "still 4200". */
+const RECORD_VALUE_WORD = /^(?:port|ports|version|ver|v|year|years|quota|allowance|cap|capacity|salary|balance|deposit|amount|no|number|still|again|exactly|until|since|before|after|around|about|over|under|than|per|plus|minus|times|x)$/i;
+const wordBefore = (text: string) => /(\p{L}+)\s+$/u.exec(text)?.[1].toLowerCase();
+const valueWord = (word: string) => VALUE_BEFORE_LABEL.test(word) || RECORD_VALUE_WORD.test(word) || CURRENCY_WORD.test(word);
+const recordsIn = ({ title, text }: DatedText) => new Set([...`${title}\n${text}`.matchAll(RECORD)].map((match) => recordKey(match[0])));
+
 /** True when both titles carry a label, and not the same one. */
 function nameSiblings(a: DatedText, b: DatedText): boolean {
   const left = labelsOf(a.title);
   const right = labelsOf(b.title);
   return left.size > 0 && right.size > 0 && ([...left].some((label) => !right.has(label)) || [...right].some((label) => !left.has(label)));
+}
+
+const wordAfter = (text: string) => /^\s+(\p{L}+)/u.exec(text)?.[1].toLowerCase();
+
+/** The bare numbers of a title, each with the word right before it: "Customer 5521 discount" has customer 5521. */
+function titleNumbers(title: string): { word: string; number: string }[] {
+  return [...title.matchAll(RECORD)].flatMap((match) => {
+    const word = wordBefore(title.slice(0, match.index));
+    const plain = !/\p{L}/u.test(match[0]) && !isYear(match[0]) && word !== undefined && !valueWord(word) &&
+      !UNIT_AFTER.test(title.slice(match.index + match[0].length));
+    return plain ? [{ word, number: match[0] }] : [];
+  });
+}
+
+/**
+ * True when the question names a record that the older memory holds and the newer one does not. A code that starts with letters
+ * is a record unless it is a currency and an amount ("USD4200", "EUR40-60"). A bare number is one only when both titles carry a number
+ * after the same word, the numbers differ, and the question has that word with the older title's number and goes on
+ * differently, with no unit after it: "What discount does customer 5521 get?" for "Customer 5521 discount" and
+ * "Customer 5530 discount".
+ */
+export function askedRecordOnlyIn(query: string, older: DatedText, newer: DatedText): boolean {
+  const newerTitle = titleNumbers(newer.title);
+  const olderTitle = titleNumbers(older.title).filter(({ word, number }) =>
+    newerTitle.some((other) => other.word === word && other.number !== number));
+  const asked = [...query.matchAll(RECORD)].filter((match) => {
+    if (/\p{L}/u.test(match[0])) return !CURRENCY_AMOUNT.test(match[0]);
+    const word = wordBefore(query.slice(0, match.index));
+    const rest = query.slice(match.index + match[0].length);
+    const after = wordAfter(rest);
+    return !UNIT_AFTER.test(rest) && olderTitle.some((place) => place.word === word && place.number === match[0] &&
+      (after === undefined || wordAfter(older.title.slice(older.title.indexOf(match[0]) + match[0].length)) !== after));
+  }).map((match) => recordKey(match[0]));
+  if (asked.length === 0) return false;
+  const [inOlder, inNewer] = [recordsIn(older), recordsIn(newer)];
+  return asked.some((record) => inOlder.has(record) && !inNewer.has(record));
 }
 
 /** Words that take a value away, or put another one in its place. */

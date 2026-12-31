@@ -56,7 +56,7 @@ const MAX_TAG_LENGTH = 100;
 
 /** Why the tags cannot be stored as sent, or null. */
 export function tagLimitError(value: unknown): string | null {
-  const tags = tagList(value) ?? [];
+  const tags = writeTagList(value) ?? [];
   if (tags.length <= MAX_TAGS && tags.every((tag) => characterCount(tag) <= MAX_TAG_LENGTH)) return null;
   return `a memory takes up to ${MAX_TAGS} tags of ${MAX_TAG_LENGTH} characters`;
 }
@@ -64,9 +64,31 @@ export function tagLimitError(value: unknown): string | null {
 /** The part of the tags that fits. */
 export const boundedTags = (tags: string[]): string[] => tags.slice(0, MAX_TAGS).map((tag) => [...tag].slice(0, MAX_TAG_LENGTH).join(""));
 
+/** Tags to store: as tagList, without list entries that are not text, a number or true/false. */
+export const writeTagList = (value: unknown): string[] | undefined => (Array.isArray(value) ? value.filter(isTagValue).map(String) : tagList(value));
+
 /** Tags from a list, or from one comma-separated string. Undefined when none were sent. */
 export function tagList(value: unknown): string[] | undefined {
   if (Array.isArray(value)) return value.map(String);
   if (typeof value !== "string") return undefined;
   return value.split(",").map((tag) => tag.trim()).filter(Boolean);
+}
+
+const isTagValue = (tag: unknown) => typeof tag === "string" || typeof tag === "number" || typeof tag === "boolean";
+
+/** A finite confidence sent as a number or as numeric text, else undefined. */
+export function confidenceInput(value: unknown): number | undefined {
+  const number = typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
+  return Number.isFinite(number) ? number : undefined;
+}
+
+/** One sentence for each part of the tags or confidence that was not stored. */
+export function ignoredInputWarnings(body: { tags?: unknown; confidence?: unknown } | null | undefined): string[] {
+  const warnings: string[] = [];
+  const dropped = Array.isArray(body?.tags) ? body.tags.filter((tag) => !isTagValue(tag)).length : 0;
+  if (dropped) warnings.push(`${dropped} of the tags ${dropped === 1 ? "is" : "are"} not text and ${dropped === 1 ? "was" : "were"} left out`);
+  if (body?.confidence !== undefined && body?.confidence !== null && confidenceInput(body.confidence) === undefined) {
+    warnings.push(`confidence ${JSON.stringify(body.confidence)?.slice(0, 60) ?? String(body.confidence)} is not a number and was ignored`);
+  }
+  return warnings;
 }

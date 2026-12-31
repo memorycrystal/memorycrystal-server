@@ -1,4 +1,5 @@
 import { readsAsUpdateOf } from "./factUpdates";
+import { turnFieldNotText, turnMessage } from "./turnCapture";
 import { wakeGuideLines } from "./wakeGuide";
 import { mainVectorText } from "./memoryParts";
 import { agentLayerValidator, agentLayerRefillEnabled, inAgentLayer } from "./recallEngine/agentLayer";
@@ -69,6 +70,9 @@ import {
   memoryTextError,
   tagLimitError,
   tagList,
+  writeTagList,
+  confidenceInput,
+  ignoredInputWarnings,
   unknownKindErrors,
   type MemoryCategory,
   type MemoryStore,
@@ -2273,8 +2277,9 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
   if (maskedWarning) warnings.push(maskedWarning);
   const sensoryCaptureModeRaw = body.sensoryCaptureMode;
   const sensoryCaptureMode = normalizeSensoryCaptureMode(sensoryCaptureModeRaw);
-  const rawTags = boundedTags(tagList(body.tags) ?? []);
+  const rawTags = boundedTags(writeTagList(body.tags) ?? []);
   if (tagLimitError(body.tags)) warnings.push(`${tagLimitError(body.tags)}; the rest was left out`);
+  warnings.push(...ignoredInputWarnings(body));
   const captureAgentId = normalizeAgentIdForMetadata(body.agentId);
   const { projectId, repoSlug } = await normalizeProjectContext(body.projectId, body.repoSlug);
   const metadata = metadataWithProjectContext(body.metadata, { agentId: captureAgentId, projectId, repoSlug });
@@ -2350,7 +2355,7 @@ export const mcpCapture = mcpHttpAction(async (ctx, request) => {
         ? body.actionTriggers.map(String)
         : [],
       channel: body.channel ? String(body.channel) : undefined,
-      confidence: optionalBoundedNumber(body.confidence, 0, 1),
+      confidence: optionalBoundedNumber(confidenceInput(body.confidence), 0, 1),
       valence: optionalBoundedNumber(body.valence, -1, 1),
       arousal: optionalBoundedNumber(body.arousal, 0, 1),
       sourceSnapshotId: body.sourceSnapshotId,
@@ -3531,7 +3536,7 @@ async function handleMcpUpdate(
         "metadata",
         typeof body?.metadata === "string" ? body.metadata : undefined,
       ],
-      ["tags", tagList(body?.tags)],
+      ["tags", writeTagList(body?.tags)],
       [
         "store",
         body?.store !== undefined ? normalizeStore(body.store) : undefined,
@@ -3542,7 +3547,7 @@ async function handleMcpUpdate(
           ? normalizeCategory(body.category)
           : undefined,
       ],
-      ["confidence", optionalFiniteNumber(body?.confidence)],
+      ["confidence", confidenceInput(body?.confidence)],
       ["strength", optionalFiniteNumber(body?.strength)],
       ["valence", optionalFiniteNumber(body?.valence)],
       ["arousal", optionalFiniteNumber(body?.arousal)],
@@ -3597,9 +3602,9 @@ async function handleMcpUpdate(
   const contentChanged =
     (typeof updates.title === "string" && updates.title !== memory.title) ||
     (typeof updates.content === "string" && updates.content !== memory.content);
-  const maskedWarning = maskedOnReadWarning(updates);
-  const warned = result?.success && maskedWarning
-    ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), maskedWarning] }
+  const extraWarnings = [...(ifUnchanged ? [] : ignoredInputWarnings(body)), ...[maskedOnReadWarning(updates)].filter((w): w is string => !!w)];
+  const warned = result?.success && extraWarnings.length
+    ? { ...result, warnings: [...((result as { warnings?: string[] }).warnings ?? []), ...extraWarnings] }
     : result;
   if (!result?.success || !contentChanged) {
     return done(warned);
@@ -3646,7 +3651,7 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
   if (!oldMemoryId) return json({ error: "oldMemoryId is required" }, 400);
   const inputError = memoryTextError(body) ?? unknownKindErrors(body)[0] ?? tagLimitError(body.tags);
   if (inputError) return json({ error: inputError }, 400);
-  const tags = tagList(body.tags);
+  const tags = writeTagList(body.tags);
   // Visibility scope: `scopeChannel` when present, else `channel` (ILL-319).
   // `channel` itself is the successor's stored channel (default: the old
   // memory's channel) below.
@@ -3701,7 +3706,7 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
       category: normalizeCategory(body.category ?? oldMemory.category),
       tags: tags ?? oldMemory.tags ?? [],
       metadata: typeof body.metadata === "string" ? body.metadata : oldMemory.metadata,
-      confidence: optionalFiniteNumber(body.confidence),
+      confidence: confidenceInput(body.confidence),
       strength: optionalFiniteNumber(body.strength),
       valence: optionalFiniteNumber(body.valence),
       arousal: optionalFiniteNumber(body.arousal),
@@ -3732,7 +3737,8 @@ export const mcpSupersede = mcpHttpAction(async (ctx, request) => {
     excludeMemoryIds: [oldMemoryId],
   });
   const maskedWarning = maskedOnReadWarning(body);
-  return json(withContradictionCheck({ ...result, ...(maskedWarning ? { warnings: [maskedWarning] } : {}) }, contradictionCheck));
+  const warnings = [...ignoredInputWarnings(body), ...(maskedWarning ? [maskedWarning] : [])];
+  return json(withContradictionCheck({ ...result, ...(warnings.length ? { warnings } : {}) }, contradictionCheck));
 });
 
 function maskedOnReadWarning(fields: { title?: unknown; content?: unknown; tags?: unknown; metadata?: unknown }): string | undefined {
@@ -4138,8 +4144,8 @@ export const mcpLog = mcpHttpAction(async (ctx, request) => {
         : "assistant";
   // Older clients send roles of their own, so the message is kept and the answer says how.
   const otherRole = body?.role !== undefined && body.role !== role;
-  if (body?.content && typeof body.content === "object") return json({ error: "content must be text" }, 400);
-  const content = String(body?.content ?? "").trim();
+  if (body?.content !== undefined && body?.content !== null && typeof body.content !== "string") return json({ error: "content must be text" }, 400);
+  const content = typeof body?.content === "string" && body.content.trim() ? body.content : "";
   if (!content) return json({ error: "content is required" }, 400);
 
   let storedText = content;
@@ -4241,10 +4247,12 @@ export const mcpTurn = mcpHttpAction(async (ctx, request) => {
   if (rateLimitResponse) return rateLimitResponse;
 
   const body = await readJsonObject(request);
+  const notText = turnFieldNotText(body);
+  if (notText) return json({ error: `${notText} must be text` }, 400);
   const sessionKey = normalizeTurnString(body?.sessionKey);
   const channel = normalizeTurnString(body?.channel);
-  const userMessage = normalizeTurnString(body?.userMessage);
-  const assistantMessage = normalizeTurnString(body?.assistantMessage);
+  const userMessage = turnMessage(body?.userMessage);
+  const assistantMessage = turnMessage(body?.assistantMessage);
   const turnId = normalizeTurnString(body?.turnId);
   const captureMode =
     body?.captureMode === "sync-test-only" ? "sync-test-only" : "async";
@@ -4874,6 +4882,8 @@ export const mcpStats = mcpHttpAction(async (ctx, request) => {
 
   const rateLimitResponse = await withRateLimit(ctx, auth.keyHash);
   if (rateLimitResponse) return rateLimitResponse;
+  const bodyChannel = request.method === "POST" ? await readJsonObject(request).then((body) => body?.channel, () => undefined) : undefined;
+  const channelSent = (typeof bodyChannel === "string" && bodyChannel.trim()) || new URL(request.url).searchParams.get("channel")?.trim();
 
   const [stats, identity] = await Promise.all([
     ctx.runQuery(internal.crystal.mcp.getMemoryStoreStats, {
@@ -4898,7 +4908,7 @@ export const mcpStats = mcpHttpAction(async (ctx, request) => {
     },
     userId: identity.userId,
     email: identity.email,
-    ...(new URL(request.url).searchParams.get("channel")?.trim()
+    ...(channelSent
       ? { warnings: ["channel was ignored: the statistics are account-wide."] }
       : {}),
   });
@@ -5052,7 +5062,14 @@ export const mcpMemoryHealthRun = mcpHttpAction(async (ctx, request) => {
   const auth = await memoryHealthAuth(ctx, request);
   if (auth instanceof Response) return auth;
   const result = await ctx.runMutation(internal.crystal.memoryHealth.requestMemoryHealthRunForUser, { userId: auth.userId });
-  return json(result, result.ok ? 200 : result.code === "rate_limited" ? 429 : 409);
+  if (!result.ok && result.code === "rate_limited") {
+    const retryAfter = Math.max(1, Math.ceil((result.nextAllowedAt - Date.now()) / 1000));
+    return new Response(JSON.stringify({ ...result, error: `Memory health runs at most once an hour; try again in ${retryAfter} seconds` }), {
+      status: 429,
+      headers: { "content-type": "application/json; charset=utf-8", "retry-after": String(retryAfter) },
+    });
+  }
+  return json(result, result.ok ? 200 : 409);
 });
 
 export const mcpReflect = mcpHttpAction(async (ctx, request) => {

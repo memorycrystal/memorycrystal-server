@@ -170,6 +170,55 @@ const QUESTION_FILLER = new Set([
   "anything", "something", "everything", "anyone", "someone", "everyone", "remind", "remember", "recall", "show",
   "give", "find", "look", "currently", "usually", "right", "kind", "sort", "day", "days", "ok", "okay", "hey",
 ]);
+const OTHER_LANGUAGE_WORDS = new Set([
+  "кто", "что", "где", "куда", "откуда", "когда", "почему", "зачем", "как", "какой", "какая", "какое", "какие", "какого", "какую", "сколько",
+  "чей", "чья", "чьё", "чьи", "кому", "кого", "чего", "чем", "кем", "ли", "во", "на", "за", "со", "ко", "об", "от", "до", "по", "из", "для",
+  "при", "про", "над", "под", "без", "это", "этот", "эта", "эти", "тот", "та", "то", "те", "он", "она", "оно", "они", "мы", "вы", "ты",
+  "мне", "нас", "нам", "вам", "их", "его", "её", "ему", "ей", "был", "была", "было", "были", "есть", "будет", "не", "же", "бы", "но", "или",
+  "сейчас", "теперь", "ещё", "уже",
+  "хто", "що", "де", "куди", "звідки", "коли", "чому", "навіщо", "як", "який", "яка", "яке", "які", "якого", "скільки", "чий", "чия", "чиє",
+  "чиї", "чим", "ким", "чи", "та", "із", "зі", "від", "під", "це", "цей", "ця", "ці", "він", "вона", "воно", "вони", "ми", "ви", "ти", "мені",
+  "їх", "його", "її", "йому", "їй", "був", "була", "було", "були", "буде", "але", "або", "зараз", "ще", "вже",
+  "kto", "co", "gdzie", "dokąd", "skąd", "kiedy", "dlaczego", "czemu", "jak", "jaki", "jaka", "jakie", "jacy", "jakiej", "jakim", "który",
+  "która", "które", "którzy", "którego", "której", "ile", "czyj", "czyja", "czyje", "czy", "kogo", "komu", "czego", "czym", "kim", "we",
+  "na", "za", "ze", "do", "od", "po", "dla", "przy", "nad", "bez", "przez", "to", "ta", "te", "ci", "on", "ona", "ono", "oni", "one",
+  "my", "wy", "ty", "ja", "mi", "mnie", "nas", "nam", "wam", "ich", "jego", "jej", "mu", "jest", "są", "był", "była", "było", "były",
+  "będzie", "nie", "się", "lub", "albo", "teraz", "jeszcze", "już",
+  "quem", "que", "qual", "quais", "onde", "aonde", "quando", "como", "porque", "porquê", "quanto", "quanta", "quantos", "quantas", "cujo",
+  "cuja", "os", "as", "um", "uma", "uns", "umas", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em", "de", "para", "com", "por",
+  "pelo", "pela", "pelos", "pelas", "ao", "aos", "num", "numa", "este", "esta", "esse", "essa", "isso", "isto", "aquele", "aquela", "ele",
+  "ela", "eles", "elas", "nós", "você", "vocês", "eu", "meu", "minha", "seu", "sua", "é", "são", "foi", "ser", "está", "estão", "tem",
+  "têm", "há", "ou", "mas", "não", "agora", "ainda", "já",
+  "vem", "vad", "var", "vart", "när", "varför", "hur", "vilken", "vilket", "vilka", "vems", "och", "på", "av", "för", "med",
+  "från", "om", "hos", "en", "ett", "den", "det", "de", "dem", "han", "hon", "vi", "ni", "du", "jag", "mig", "oss", "er", "är",
+  "varit", "blir", "blev", "har", "hade", "ska", "kan", "inte", "eller", "nu", "fortfarande", "redan", "som", "att",
+  "sitt", "sina", "deras", "hans", "hennes",
+  "hvem", "hvad", "hva", "hvor", "hvornår", "når", "hvorfor", "hvordan", "hvilken", "hvilket", "hvilke", "hvis", "og", "af", "fra",
+  "ved", "hun", "dere", "jeg", "meg", "os", "været", "bliver", "havde", "hadde", "skal", "ikke", "nå", "stadig", "allerede",
+  "hendes",
+  "kim", "kimin", "kime", "kimi", "kimdir", "ne", "nedir", "nerede", "nereye", "nereden", "neden", "niçin", "niye", "nasıl", "hangi",
+  "hangisi", "kaç", "mi", "mı", "mu", "mü", "midir", "mıdır", "mudur", "müdür", "ve", "veya", "ya", "ile", "için", "bir", "bu", "şu",
+  "ki", "gibi", "daha", "şimdi", "hâlâ", "zaten", "yok", "değil", "ben", "sen", "biz", "siz", "onlar", "onun", "benim", "bizim", "sizin",
+  "wer", "wen", "wem", "wessen", "wo", "wohin", "woher", "wann", "warum", "wieso", "weshalb", "wie", "welche", "welcher", "welches",
+  "welchen", "wieviel", "viele", "ist", "sind", "waren", "wird", "werden", "wurde", "der", "die", "das", "dem", "des", "ein", "eine",
+  "einen", "einem", "einer", "und", "oder", "aber", "nicht", "im", "am", "an", "auf", "für", "mit", "von", "vom", "zu", "zum", "zur",
+  "bei", "aus", "nach", "über", "ich", "sie", "es", "wir", "ihr", "mich", "mir", "uns", "euch", "ihm", "ihn", "ihnen", "sein", "seine",
+  "ihre", "haben", "hatte", "noch", "schon", "jetzt", "gerade", "denn", "dass",
+  "qui", "quoi", "où", "quand", "pourquoi", "quel", "quelle", "quels", "quelles", "combien", "lequel", "laquelle", "est",
+  "sont", "le", "la", "les", "un", "une", "des", "du", "au", "aux", "et", "dans", "sur", "pour", "par", "avec", "sans", "sous", "ce",
+  "cet", "cette", "ces", "il", "elle", "ils", "elles", "nous", "vous", "je", "tu", "sa", "ses", "leur", "leurs", "était", "été", "ont",
+  "être", "pas", "mais", "déjà", "maintenant",
+  "quién", "quiénes", "qué", "dónde", "cuándo", "cómo", "cuál", "cuáles", "cuánto", "cuánta", "cuántos", "cuántas", "es", "está",
+  "están", "fue", "el", "los", "las", "unos", "unas", "del", "al", "con", "sobre", "estos", "estas", "ese", "él", "ella", "ellos",
+  "ellas", "nosotros", "usted", "ustedes", "yo", "tú", "su", "sus", "mis", "tiene", "tienen", "pero", "ahora", "todavía",
+  "chi", "che", "cosa", "perché", "quale", "quali", "quanti", "quante", "è", "sono", "lo", "gli", "uno", "di", "della",
+  "dei", "delle", "alla", "dal", "nel", "nella", "per", "tra", "fra", "questo", "questa", "quello", "quella", "lui", "lei", "loro",
+  "noi", "voi", "io", "suo", "ha", "hanno", "non", "ma", "ora", "ancora", "già",
+  "wie", "wat", "waar", "wanneer", "waarom", "hoe", "welke", "welk", "hoeveel", "wiens", "zijn", "het", "een", "op", "voor",
+  "aan", "bij", "uit", "naar", "dit", "dat", "deze", "hij", "zij", "ze", "wij", "jij", "je", "ik", "mijn", "haar", "hun", "heeft",
+  "hebben", "wordt", "werd", "nog", "ook",
+].map(foldName));
+const OTHER_LANGUAGE_OPENERS = new Set(["comment", "come", "dove"]);
 const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
   "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
 const TENS: Readonly<Record<string, string>> = { thirty: "30", forty: "40", fifty: "50", sixty: "60", seventy: "70", eighty: "80", ninety: "90", hundred: "100", thousand: "1000" };
@@ -202,9 +251,11 @@ export function missingQuestionTerms(query: string, memories: MemoryHit[]): stri
     }
   }
   const missing = new Map<string, string>();
-  for (const word of wordsIn(joined(query))) {
+  for (const [index, word] of wordsIn(joined(query)).entries()) {
     const folded = foldName(word);
     if (folded.length < 2 || STOPWORDS.has(folded) || QUESTION_FILLER.has(folded) || HONORIFICS.has(folded)) continue;
+    const otherLanguage = index === 0 ? OTHER_LANGUAGE_WORDS.has(folded) || OTHER_LANGUAGE_OPENERS.has(folded) : OTHER_LANGUAGE_WORDS.has(folded) && word === word.toLowerCase();
+    if (otherLanguage && !/['’]s$/.test(word)) continue;
     const key = termKey(word);
     if (missing.has(key) || held.has(key) || heldFolded.has(folded)) continue;
     if (!/^\d+$/.test(key) && [...heldFolded].some((other) => withinOneEdit(folded, other))) continue;

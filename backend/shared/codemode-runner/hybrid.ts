@@ -21,7 +21,8 @@ export const SERVER_INSTRUCTIONS: Readonly<Record<ToolMode, string>> = Object.fr
     + "Checkpoints, knowledge bases, message search and the other tools cover the rest.",
   hybrid: "Call crystal_recall before you answer anything that may rest on earlier work, decisions or preferences, and crystal_remember when a decision, lesson, fact or rule is worth keeping. "
     + "In a recall answer, diagnostics.coverage.quality and missingTerms say how far to trust it: when it is weak or names missing question words, read the memories before you rely on them. "
-    + "Everything else, such as knowledge bases and message search, is reached through search, to find a method, and execute, to call it.",
+    + "Everything else, such as knowledge bases and message search, is reached through search, to find a method, and execute, to call it. "
+    + "Changing or deleting a saved memory or knowledge base is not: that needs the REST API or a server in classic mode.",
 });
 
 /** Unset, empty or "classic" is classic; "hybrid" is hybrid; anything else is a configuration error. */

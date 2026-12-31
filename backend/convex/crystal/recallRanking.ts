@@ -1,7 +1,7 @@
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const freshnessDecayFactor = 0.12;
 const accessRecencyDecayFactor = 0.08;
-import { replacesInRecall, newVersionByTitle } from "./factUpdates";
+import { askedRecordOnlyIn, replacesInRecall, newVersionByTitle } from "./factUpdates";
 import { analyzeQuery, scoreQueryMatch, STOPWORDS } from "./recallEngine/queryAnalysis";
 import { hasDecisiveIdentifier } from "./recallEngine/identifiers";
 import { getMemoryProjectKey } from "./recallEngine/sourceRole";
@@ -1283,7 +1283,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
         for (let right = left + 1; right < laneCandidates.length; right += 1) {
           if (sameTopic(laneCandidates[left], laneCandidates[right]) &&
             inOneProject(scored[laneCandidates[left].index], scored[laneCandidates[right].index]) && (tuning?.updateGapLimit === undefined ||
-            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], askedNumbers, now))) {
+            versionsOfOneFact(scored[laneCandidates[left].index], scored[laneCandidates[right].index], askedNumbers, options.query ?? "", now))) {
             union(laneCandidates[left].index, laneCandidates[right].index);
           }
         }
@@ -1324,7 +1324,7 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
 
   if (tuning?.updateGapLimit !== undefined) {
     if (tuning.matchQueryPolarity) preferQueryPolarity(scored, options.query, tuning.updateGapLimit, now);
-    if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now);
+    if (!pastReference) preferUpdates(scored, tuning.updateGapLimit, now, options.query ?? "");
     preferAskedCodes(scored, options.query, tuning.updateGapLimit);
     preferAskedIdentifiers(scored, options.query, tuning.updateGapLimit);
   }
@@ -1371,9 +1371,10 @@ const textOf = (candidate: RecallRankingCandidate) => ({ title: candidate.title,
 
 /** Similar wording is not the same subject: "Alarm code, garage" and "Alarm code, cellar" are both current. */
 function versionsOfOneFact(
-  a: RecallRankingCandidate, b: RecallRankingCandidate, askedNumbers: readonly string[], now: number,
+  a: RecallRankingCandidate, b: RecallRankingCandidate, askedNumbers: readonly string[], query: string, now: number,
 ): boolean {
   const [older, newer] = writtenAt(a, now) <= writtenAt(b, now) ? [a, b] : [b, a];
+  if (askedRecordOnlyIn(query, textOf(older), textOf(newer))) return false;
   // "Which kit has 17 fasteners?" chooses between the memories that say 17 and 71, unless one clearly updates the other.
   const byTitle = holdsAskedNumbers(a, askedNumbers) === holdsAskedNumbers(b, askedNumbers);
   return anyVersion(newer, older, (version) =>
@@ -1577,7 +1578,7 @@ function preferQueryPolarity<T extends RecallRankingCandidate>(
       if (gap < 0 || gap > gapLimit) continue;
       const [older, newer] = writtenAt(match.candidate, now) <= writtenAt(other.candidate, now)
         ? [match.candidate, other.candidate] : [other.candidate, match.candidate];
-      if (anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      if (!askedRecordOnlyIn(query, textOf(older), textOf(newer)) && anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       match.candidate.rankScore = other.candidate.rankScore + 0.001;
       match.candidate.scoreValue = mapRecallRankScoreToClientScore(match.candidate.rankScore);
     }
@@ -1608,7 +1609,7 @@ function inOneProject(left: RecallRankingCandidate, right: RecallRankingCandidat
   return getMemoryProjectKey(left) === getMemoryProjectKey(right);
 }
 
-function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number): void {
+function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], gapLimit: number, now: number, query: string): void {
   const best = scored.filter((candidate) => !candidate.knowledgeBaseId)
     .sort((left, right) => right.rankScore - left.rankScore || left.memoryId.localeCompare(right.memoryId))
     .slice(0, UPDATE_PAIR_LIMIT)
@@ -1616,7 +1617,7 @@ function preferUpdates<T extends RecallRankingCandidate>(scored: V2Scored<T>[], 
   best.forEach((newer, position) => {
     for (const older of best.slice(0, position)) {
       if (writtenAt(older, now) >= writtenAt(newer, now) || (older.channel ?? "") !== (newer.channel ?? "") || !inOneProject(older, newer)) continue;
-      if (!anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
+      if (askedRecordOnlyIn(query, textOf(older), textOf(newer)) || !anyVersion(newer, older, (version) => replacesInRecall(version, textOf(older)))) continue;
       older.possiblyOutdatedBy = newer.memoryId;
       if (newer.rankScore > older.rankScore || older.rankScore - newer.rankScore > gapLimit) continue;
       newer.rankScore = older.rankScore + 0.001;
