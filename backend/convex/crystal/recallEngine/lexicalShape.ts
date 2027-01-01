@@ -22,6 +22,7 @@ export function shapeLexicalCandidates(candidates: Array<RecallRankingCandidate 
     kbAgentPriority: candidate.kbAgentPriority,
     score: 0,
     vectorScore: candidate.vectorScore ?? 0,
+    ...(candidate.noVector ? { noVector: true as const } : {}),
     textMatchScore: candidate.textMatchScore ?? 0,
     identifierMatchScore: candidate.identifierMatchScore ?? 0,
     identifierMatch: candidate.identifierMatch ?? false,

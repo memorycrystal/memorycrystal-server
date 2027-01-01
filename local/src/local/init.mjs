@@ -29,7 +29,7 @@ export const LOCAL_RUNTIME_ENV = {
   MC_COST_BREAKER_ENABLED: "0",
 };
 /** Unlike `deploymentEnv`, these may change between starts: `runtimeEnv` is not stored, only applied at each init. */
-const RUNTIME_ENV_NAMES = ["CRYSTAL_AUTOMATIC_CAPTURE", "CRYSTAL_TOOL_MODE", "MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD"];
+const RUNTIME_ENV_NAMES = ["CRYSTAL_AUTOMATIC_CAPTURE", "CRYSTAL_TOOL_MODE", "MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD", "CRYSTAL_LOCAL_EXTRACTION_URL", "CRYSTAL_OAUTH_ISSUER", "CRYSTAL_OAUTH_CONSENT_URL"];
 const DEFAULTS = { port: 3210, sitePort: 3211, deployTimeoutMs: 600_000, lockTimeoutMs: 1_000, indexTimeoutMs: 120_000 };
 
 function settingsFrom(options) {
@@ -190,9 +190,10 @@ export async function startLocalMemoryCrystal(options = {}) {
     if (artifact && artifact.fingerprint !== deployed.fingerprint) {
       throw fail("NEEDS_INIT", `The artifact differs from the one deployed in ${home}; run init to deploy it`);
     }
-    const { backend, adminKey } = await startBackend(home, instance, options);
+    const live = options.ports ? { ...instance, port: options.ports.port, sitePort: options.ports.sitePort } : instance;
+    const { backend, adminKey } = await startBackend(home, live, options);
     try {
-      await backend.waitForIndexes(indexProbe(instance.port, adminKey, home), { timeoutMs: settings.indexTimeoutMs, signal: options.signal });
+      await backend.waitForIndexes(indexProbe(live.port, adminKey, home), { timeoutMs: settings.indexTimeoutMs, signal: options.signal });
     } catch (error) {
       return await stopAfter(backend, error);
     }

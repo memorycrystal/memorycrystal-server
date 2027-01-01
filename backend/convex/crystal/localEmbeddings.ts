@@ -107,6 +107,8 @@ export type LocalRecallTuning = Readonly<{
   missingTerms?: true;
   /** A short memory of several sentences also gets a vector for each of them (memoryParts.ts). */
   sentenceParts?: true;
+  /** While a move to another model runs (localModelMove.ts), a memory without a vector of it ranks by its words alone. */
+  wordsWithoutVector?: true;
 }>;
 /**
  * The task prefixes nomic-embed-text was trained with (its model card requires them). Measured with the same weights
@@ -157,7 +159,8 @@ const GEMMA_RECALL_TUNING: LocalRecallTuning = {
 export function localRecallTuning(): LocalRecallTuning | undefined {
   try {
     const profile = resolveLocalEmbeddingProfile();
-    return profile?.kind === "ollama" ? OLLAMA_EMBEDDING_MODELS.get(profile.model)?.recallTuning : undefined;
+    const tuning = profile?.kind === "ollama" ? OLLAMA_EMBEDDING_MODELS.get(profile.model)?.recallTuning : undefined;
+    return tuning && process.env.CRYSTAL_LOCAL_MODEL_MOVE === "on" ? { ...tuning, wordsWithoutVector: true } : tuning;
   } catch {
     return undefined;
   }
@@ -421,6 +424,12 @@ export function resolveLocalEmbeddingProfile(env: ProfileEnv = process.env): Loc
     ...(spec.titledDocuments ? { titledDocuments: spec.titledDocuments } : {}),
     ...(digest !== undefined ? { digest } : {}),
   };
+}
+
+/** The identity of the vectors this function's Ollama model makes, so a write can refuse one the index has moved away from. */
+export function producedVectorModel(): string | undefined {
+  const profile = resolveLocalEmbeddingProfile();
+  return profile?.kind === "ollama" ? profile.vectorModel : undefined;
 }
 
 /**

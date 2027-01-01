@@ -288,7 +288,7 @@ export const runDistillationForUser = internalAction({
     // platform key. A thrown resolve is treated as "no personal key".
     const credential = await ctx.runQuery(
       (internal as any).crystal.providerSettings.resolveOpenRouterKeyForUser,
-      { userId: args.userId, includeShared: false },
+      { userId: args.userId, includeShared: false, purpose: "extraction" },
     ).catch(() => ({ apiKey: null, source: null })) as {
       apiKey: string | null;
       source: "personal" | "shared" | null;

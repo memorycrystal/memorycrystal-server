@@ -4,6 +4,7 @@ import { stableUserId } from "./auth";
 import { resolveOpenRouterAdminOverride } from "./adminSettings/resolvers";
 import { canPerformWriteActions, normalizeRoles } from "./permissions";
 import { DEFAULT_DISTILLATION_MODEL } from "./distillationModels";
+import { LOCAL_EXTRACTION_CREDENTIAL, localExtractionBase } from "./localExtraction.helper";
 
 const OPENROUTER_PROVIDER = "openrouter" as const;
 const MAX_KEY_COPY_TARGETS = 10;
@@ -167,14 +168,16 @@ export const resolveOpenRouterKeyForUser = internalQuery({
   args: {
     userId: v.string(),
     includeShared: v.optional(v.boolean()),
+    purpose: v.optional(v.literal("extraction")),
   },
   handler: (ctx, args) => resolveOpenRouterKey(ctx, args),
 });
 
 export async function resolveOpenRouterKey(
   ctx: Pick<QueryCtx | MutationCtx, "db">,
-  args: { userId: string; includeShared?: boolean },
+  args: { userId: string; includeShared?: boolean; purpose?: "extraction" },
 ) {
+  if (args.purpose === "extraction" && localExtractionBase()) return { ...LOCAL_EXTRACTION_CREDENTIAL };
   const setting = await getProviderSetting(ctx, args.userId, OPENROUTER_PROVIDER);
   if (setting) {
     return {

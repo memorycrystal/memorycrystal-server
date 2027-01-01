@@ -242,6 +242,7 @@ export default defineSchema({
     graphEnrichedAt: v.optional(v.number()),
     enrichmentAttempts: v.optional(v.number()),
     enrichmentSkippedReason: v.optional(v.string()),
+    importedAt: v.optional(v.number()),
   })
     .index("by_user", ["userId", "archived"])
     // ILL-108 G2 — exact indexed seek for core memories, fastest-first.
@@ -916,6 +917,75 @@ export default defineSchema({
   })
     .index("by_device_code", ["deviceCode"])
     .index("by_user_code", ["userCode"]),
+
+  crystalOAuthClients: defineTable({
+    clientId: v.string(),
+    clientName: v.optional(v.string()),
+    redirectUris: v.array(v.string()),
+    createdAt: v.number(),
+    expiresAt: v.optional(v.number()),
+  })
+    .index("by_client_id", ["clientId"])
+    .index("by_expires_at", ["expiresAt"]),
+
+  crystalOAuthRequests: defineTable({
+    requestHash: v.string(),
+    clientId: v.string(),
+    clientName: v.optional(v.string()),
+    clientHost: v.optional(v.string()),
+    redirectUri: v.string(),
+    codeChallenge: v.string(),
+    state: v.optional(v.string()),
+    scope: v.string(),
+    resource: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    userId: v.optional(v.string()),
+    consentHash: v.optional(v.string()),
+    status: v.union(v.literal("pending"), v.literal("approved"), v.literal("used"), v.literal("denied")),
+    codeHash: v.optional(v.string()),
+    subject: v.optional(v.string()),
+  })
+    .index("by_request_hash", ["requestHash"])
+    .index("by_code_hash", ["codeHash"])
+    .index("by_expires_at", ["expiresAt"])
+    .index("by_user", ["userId"]),
+
+  crystalOAuthGrants: defineTable({
+    subject: v.string(),
+    userId: v.string(),
+    clientId: v.string(),
+    clientName: v.optional(v.string()),
+    clientHost: v.optional(v.string()),
+    redirectUri: v.string(),
+    scope: v.string(),
+    resource: v.string(),
+    createdAt: v.number(),
+    lastUsedAt: v.optional(v.number()),
+    expiresAt: v.number(),
+  })
+    .index("by_subject", ["subject"])
+    .index("by_user", ["userId"])
+    .index("by_expires_at", ["expiresAt"]),
+
+  crystalOAuthActivity: defineTable({
+    userId: v.string(),
+    lastUsedAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  crystalOAuthTokens: defineTable({
+    tokenHash: v.string(),
+    kind: v.union(v.literal("access"), v.literal("refresh")),
+    subject: v.string(),
+    userId: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+  })
+    .index("by_token_hash", ["tokenHash"])
+    .index("by_subject", ["subject"])
+    .index("by_expires_at", ["expiresAt"])
+    .index("by_user", ["userId"]),
 
   crystalRateLimits: defineTable({
     key: v.string(),
@@ -1804,6 +1874,19 @@ export default defineSchema({
     filterFields: ["userId", "knowledgeBaseId", "conversationUserId", "recallScope"],
   }),
 
+  // Local deployments only: the vectors of the model a move to another one left, kept until the move is complete
+  // (localModelMove.ts), so that a move back puts them back. Nothing recalls from it.
+  localModelMoveVectors: defineTable({
+    identity: v.string(),
+    memoryId: v.id("crystalMemories"),
+    userId: v.string(),
+    /** Of the memory's title and text for its own vector, of the text a part was cut from for a part. */
+    textHash: v.string(),
+    part: v.optional(v.object({ start: v.number(), end: v.number() })),
+    embedding: v.array(v.float64()),
+    createdAt: v.number(),
+  }).index("by_identity_memory", ["identity", "memoryId"]).index("by_user", ["userId"]),
+
   // Outbound telemetry queue — local stack writes here on heartbeat cadence
   // and the M6 sender drains it to the cloud `telemetry` HTTP action.
   // M5 lays down the schema; the sender lives in M6.
@@ -2368,6 +2451,17 @@ export default defineSchema({
     sourceMemoryIds: v.array(v.id("crystalMemories")),
     status: graphNodeStatus,
   }).index("by_purge_user", ["userId"]),
+
+  crystalAccountImports: defineTable({
+    userId: v.string(),
+    kind: v.union(v.literal("knowledgeBase"), v.literal("memory"), v.literal("message"), v.literal("file"), v.literal("link")),
+    originRef: v.string(),
+    targetId: v.string(),
+    importedAt: v.number(),
+  })
+    .index("by_user_kind_origin", ["userId", "kind", "originRef"])
+    .index("by_user_target", ["userId", "targetId"])
+    .index("by_purge_user", ["userId"]),
 
   crystalAssociations: defineTable({
     fromMemoryId: v.id("crystalMemories"),

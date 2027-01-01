@@ -31,6 +31,8 @@ import type * as crystal___tests___stubs_emailEngine from "../crystal/__tests__/
 import type * as crystal___tests___stubs_userProfiles from "../crystal/__tests__/stubs/userProfiles.js";
 import type * as crystal___tests___stubs_userProfilesStaleCursor from "../crystal/__tests__/stubs/userProfilesStaleCursor.js";
 import type * as crystal_accountEmailRepair from "../crystal/accountEmailRepair.js";
+import type * as crystal_accountExport from "../crystal/accountExport.js";
+import type * as crystal_accountImport from "../crystal/accountImport.js";
 import type * as crystal_accountMerge from "../crystal/accountMerge.js";
 import type * as crystal_accountPurge from "../crystal/accountPurge.js";
 import type * as crystal_accountPurgeGuards from "../crystal/accountPurgeGuards.js";
@@ -127,6 +129,7 @@ import type * as crystal_leakAudit from "../crystal/leakAudit.js";
 import type * as crystal_leanMigration from "../crystal/leanMigration.js";
 import type * as crystal_localAuth from "../crystal/localAuth.js";
 import type * as crystal_localEmbeddings from "../crystal/localEmbeddings.js";
+import type * as crystal_localModelMove from "../crystal/localModelMove.js";
 import type * as crystal_localQueryEmbeddingCache from "../crystal/localQueryEmbeddingCache.js";
 import type * as crystal_ltmExtraction from "../crystal/ltmExtraction.js";
 import type * as crystal_ltmHygiene from "../crystal/ltmHygiene.js";
@@ -152,6 +155,8 @@ import type * as crystal_messageEmbeddingStrip from "../crystal/messageEmbedding
 import type * as crystal_messageRetirement from "../crystal/messageRetirement.js";
 import type * as crystal_messages from "../crystal/messages.js";
 import type * as crystal_metrics from "../crystal/metrics.js";
+import type * as crystal_oauth from "../crystal/oauth.js";
+import type * as crystal_oauthHttp from "../crystal/oauthHttp.js";
 import type * as crystal_observability_functionCallMetrics from "../crystal/observability/functionCallMetrics.js";
 import type * as crystal_onlineMigration from "../crystal/onlineMigration.js";
 import type * as crystal_organicPurge from "../crystal/organicPurge.js";
@@ -286,6 +291,8 @@ declare const fullApi: ApiFromModules<{
   "crystal/__tests__/stubs/userProfiles": typeof crystal___tests___stubs_userProfiles;
   "crystal/__tests__/stubs/userProfilesStaleCursor": typeof crystal___tests___stubs_userProfilesStaleCursor;
   "crystal/accountEmailRepair": typeof crystal_accountEmailRepair;
+  "crystal/accountExport": typeof crystal_accountExport;
+  "crystal/accountImport": typeof crystal_accountImport;
   "crystal/accountMerge": typeof crystal_accountMerge;
   "crystal/accountPurge": typeof crystal_accountPurge;
   "crystal/accountPurgeGuards": typeof crystal_accountPurgeGuards;
@@ -382,6 +389,7 @@ declare const fullApi: ApiFromModules<{
   "crystal/leanMigration": typeof crystal_leanMigration;
   "crystal/localAuth": typeof crystal_localAuth;
   "crystal/localEmbeddings": typeof crystal_localEmbeddings;
+  "crystal/localModelMove": typeof crystal_localModelMove;
   "crystal/localQueryEmbeddingCache": typeof crystal_localQueryEmbeddingCache;
   "crystal/ltmExtraction": typeof crystal_ltmExtraction;
   "crystal/ltmHygiene": typeof crystal_ltmHygiene;
@@ -407,6 +415,8 @@ declare const fullApi: ApiFromModules<{
   "crystal/messageRetirement": typeof crystal_messageRetirement;
   "crystal/messages": typeof crystal_messages;
   "crystal/metrics": typeof crystal_metrics;
+  "crystal/oauth": typeof crystal_oauth;
+  "crystal/oauthHttp": typeof crystal_oauthHttp;
   "crystal/observability/functionCallMetrics": typeof crystal_observability_functionCallMetrics;
   "crystal/onlineMigration": typeof crystal_onlineMigration;
   "crystal/organicPurge": typeof crystal_organicPurge;

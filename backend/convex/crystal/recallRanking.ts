@@ -39,6 +39,8 @@ export type RecallRankingCandidate = {
   contentUpdatedAt?: number;
   salienceScore?: number;
   channel?: string;
+  /** A text match whose memory has no vector of the model a local deployment is moving to yet. */
+  noVector?: true;
   /** Set by the memory visibility path when the candidate shares the request project. */
   sameProject?: boolean;
   /** When set, replaces the legacy project/channel scope adjustment for this candidate. */
@@ -1119,8 +1121,9 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
   const scored: V2Scored<T>[] = [];
   for (const candidate of eligibleCandidates) {
     const queryMatch = scoreQueryMatch(analyzed, candidate.title, candidate.topicText ?? candidate.content, candidate.tags);
-    const vectorScore = rankedVectorScore(candidate);
     const textMatchScore = clamp01(Math.max(candidate.textMatchScore ?? 0, queryMatch.lexicalScore));
+    const wordsOnly = Boolean(tuning?.wordsWithoutVector && candidate.noVector) && !candidate.vectorScore;
+    const vectorScore = wordsOnly ? textMatchScore : rankedVectorScore(candidate);
     const identifierMatchScore = clamp01(Math.max(candidate.identifierMatchScore ?? 0, queryMatch.identifierScore));
     const identifierMatch = Boolean(candidate.identifierMatch || queryMatch.identifierMatch);
     const requestedPrTicketMatch = Boolean(candidate.requestedPrTicketMatch || queryMatch.requestedPrTicketMatch);
@@ -1143,14 +1146,14 @@ export function rankRecallV2Candidates<T extends RecallRankingCandidate>(
       relevance = Math.min(relevance, RECALL_V2_CALIBRATION.lowContentWeakMaximum);
     }
     if (relevance < RECALL_V2_CALIBRATION.relevanceFloor) continue;
-    const lexicalSupport = textMatchScore > lexicalSupportMinimum ||
+    const lexicalSupport = textMatchScore > (wordsOnly ? RECALL_V2_CALIBRATION.lexicalSupportMinimum : lexicalSupportMinimum) ||
       identifierMatch || decisiveIdentifierMatch || exactPhraseMatch;
     if (!lexicalSupport && vectorScore < vectorFloor) {
       if (textMatchScore >= NEAR_MISS_LEXICAL_MINIMUM && vectorScore > (nearMiss?.vectorScore ?? 0)) nearMiss = { candidate, vectorScore };
       if (counts) counts.belowVectorFloor += 1;
       continue;
     }
-    if (typeof candidate.vectorScore === "number" && vectorScore < vectorGapFloor &&
+    if (!wordsOnly && typeof candidate.vectorScore === "number" && vectorScore < vectorGapFloor &&
       textMatchScore < RECALL_V2_CALIBRATION.strongLexicalMinimum &&
       !identifierMatch && !decisiveIdentifierMatch && !exactPhraseMatch) {
       if (counts) counts.belowVectorFloor += 1;

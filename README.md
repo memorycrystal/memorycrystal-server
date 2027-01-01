@@ -3,7 +3,7 @@
 Your own private memory for AI assistants, in one container. Claude Code, Codex, Cursor and any other app that supports remote MCP servers can save to it and recall from it, from every computer you use.
 
 - **Private:** memories live on your volume. There is no Memory Crystal account, and no memory is sent to Memory Crystal.
-- **No AI key needed:** a small search model ([EmbeddingGemma](https://ollama.com/library/embeddinggemma)) runs inside the container.
+- **No AI key needed:** a small search model ([EmbeddingGemma](https://ollama.com/library/embeddinggemma)) runs inside the container. With your own OpenRouter key it also writes memories from saved conversations ([automatic memories](#automatic-memories)).
 - **One service, one volume, one key.**
 
 ## Deploy on Railway
@@ -61,7 +61,7 @@ claude mcp add --transport http memory-crystal http://127.0.0.1:8080/mcp --heade
 
 Keep the file: you need it for each update. Other settings, such as `CRYSTAL_TOOL_MODE=hybrid`, go into it too, one per line. Docker takes each line exactly as written, so write values without quotes.
 
-Put HTTPS in front of it before you use it from another computer: the key travels with every request. Then add `MEMORY_CRYSTAL_ALLOWED_ORIGINS=https://YOUR-DOMAIN` to the file and start the container again. The server learns its public address only from Railway and Render; behind your own proxy, a browser on that address gets `403` until it is listed. MCP apps send no `Origin` and work either way.
+Put HTTPS in front of it before you use it from another computer: the key travels with every request. Then add `MEMORY_CRYSTAL_ALLOWED_ORIGINS=https://YOUR-DOMAIN` to the file and start the container again. The server learns its public address only from Railway and Render; behind your own proxy, set `MEMORY_CRYSTAL_PUBLIC_URL=https://YOUR-DOMAIN` instead, or a browser on that address gets `403` and apps cannot sign in. MCP apps send no `Origin` and work either way.
 
 ## Connect your apps
 
@@ -74,7 +74,9 @@ claude mcp add --transport http memory-crystal https://YOUR-DOMAIN/mcp --header 
 
 The first line asks for the key without showing it, so it stays out of your shell history (bash and zsh). In PowerShell 7 on Windows, use `$k = Read-Host -MaskInput Key` instead.
 
-Other apps: add a remote server of type "streamable HTTP" with that address and header. Apps that accept only an address, with no way to send a header, are not supported yet.
+Other apps: add a remote server of type "streamable HTTP" with that address and header.
+
+**Apps that only take an address,** such as Claude's and ChatGPT's connector screens, sign in instead: enter `https://YOUR-DOMAIN/mcp`, and when the browser opens this server's sign-in page, enter the key there and approve the app. The key stays on the page and is never sent to the app. See [Claude and ChatGPT connectors](https://docs.memorycrystal.ai/integrations/connectors). Sign-in needs to know the server's public address: Railway and Render tell it; behind your own HTTPS proxy or on a custom domain, set `MEMORY_CRYSTAL_PUBLIC_URL`, such as `https://memory.example.com`. Without a known address, sign-in is off and its pages say so. List or disconnect the apps at `https://YOUR-DOMAIN/oauth/apps`.
 
 **Fewer tool definitions.** By default your app sees all 24 tools. Set the variable `CRYSTAL_TOOL_MODE` to `hybrid` to list only four: `crystal_recall`, `crystal_remember`, `search` and `execute`. The last two find and run most of the others, and the list takes about a quarter of the space in your assistant's context. Some work needs the default mode: changing, replacing and forgetting memories, and importing into, emptying, deleting or sharing a knowledge base. `execute` runs two programs at a time on the server; others wait for a free place, and the wait does not count against their time limit. A program that never ends, such as `while (true) {}`, keeps its place until its limit of 20 seconds.
 
@@ -111,7 +113,21 @@ The tools appear from each agent's next message. OpenBot has no plugin and no au
 - **Speed.** On one core, an idle server answers a new recall in 0.4 to 0.9 seconds and a repeated one in 0.2 to 0.6 seconds, network included; one in twenty takes up to 1.5 seconds. A save takes up to 0.8 seconds. Requests sent at the same moment share the processor: four recalls at once take 1 to 2.7 seconds each on Render's 1 CPU plan, one in twenty up to 3 seconds, and single ones up to 4 seconds right after a burst of saves. When several agents use the server at once, choose two cores, such as Render's 2 CPU plan (`2c-4g`, $85 a month on Render's price list in December 2026, against $25 for the 1 CPU plan). The [speed table](https://docs.memorycrystal.ai/self-hosting/private-server#speed) has the details.
 - **After a restart,** whether a redeploy, a normal stop or a crash, stored memories are safe. One that the model had not read yet is read as soon as the server is up again, usually within seconds. Until then recall answers `degraded: true` and says in `degradation.message` how many memories still wait. The parts of a long memory and the sentences of a shorter one that the restart cut off are read again within seconds, or, when the server stopped while it was reading them, up to about four minutes after that reading began. Recall does not report those.
 - **Some text is refused.** Memories are read back to AI assistants, so a save that looks like an attack on them (long runs of invisible characters, "ignore previous instructions" as an order, commands that send your keys elsewhere) gets an error that names the reason. A note *about* such an attack is accepted.
+- **Notes for the whole team go without a channel.** Claude's and ChatGPT's connectors ask without a channel, and a question without one finds only memories saved without one.
 - **Repeats are merged.** Saving the same title and text again, with the same store, category, channel and project, returns the existing memory. Spaces, one closing full stop and the way an accented letter is encoded may differ; a copy whose text differs only in its closing full stop or in that encoding is archived under the older memory some time after the save, usually seconds. A change in case, other punctuation, wording or number format keeps both.
+
+## Automatic memories
+
+Off until you set `OPENROUTER_API_KEY` to your own [OpenRouter](https://openrouter.ai) key (it starts with `sk-or-`) and restart. OpenRouter is the one provider supported. **With it on, the text of saved conversations is sent to OpenRouter**, and you pay OpenRouter for it. Without the key, no conversation text leaves the server.
+
+- It reads the messages your apps save with `/api/mcp/log` or `/api/mcp/turn`, as the plugins and hooks do, every night at 03:00 UTC. `POST /api/mcp/reflect` runs it at once. Messages without a channel are not read, and saving never waits for it.
+- Each call sends up to 12 messages or 8,000 characters to `openai/gpt-5.6-luna`. At most 2 calls run at a time and **200 a day by default**, counted from midnight UTC, and a restart keeps the count; set `MEMORY_CRYSTAL_EXTRACTION_DAILY_LIMIT` to change that. Messages over the limit wait until after midnight UTC.
+- `https://YOUR-DOMAIN/` and `/health` say whether it is `off`, `on` or `failing`, and why. A wrong key, no credit, a rate limit or an outage never fails or slows a save. A value that does not start with `sk-or-` is not used.
+- The key stays in the server's memory: never on the volume, in the database, the log, an export or a backup, and no API returns it.
+
+## Download stored files
+
+`POST /api/mcp/asset/read-url` with `{"assetId":"<asset-id>"}` and the key answers with `read.url`, a path such as `/api/assets/<asset-id>/read?expiresAt=...&sig=...`. Put your server's address in front of it. That link downloads the file without the key for 5 minutes, so treat it like the key while it lasts. It stops working sooner when the file is deleted or the key changes. Images, audio, video and plain text may open in the browser; HTML, SVG, XML, PDF and anything else download as a file.
 
 ## Keep it safe
 
@@ -119,6 +135,7 @@ The tools appear from each agent's next message. OpenBot has no plugin and no au
 - **One owner.** Everyone who uses the key shares one memory. Give each person or company their own deployment.
 - **Backups are your choice.** Everything is on the volume at `/data`, and this server sets up no backup of its own. Pick the system you already trust. Railway offers volume backups. Render takes a daily disk snapshot, but [advises against restoring one for a database](https://render.com/docs/disks#restoring-a-custom-database). Copy the volume only while the server is stopped. A restored copy must keep its owner, user and group 1000 (`node` in the container): copy with `cp -a` as root, or run `chown -R 1000:1000` on the restored `memorycrystal` and `convex-backend` folders. Deleting the volume deletes every memory.
 - **Web pages cannot use it.** A request to `/mcp` with an `Origin` header gets `403` unless the origin is the server's own: `https://YOUR-DOMAIN`, or, on a server without a public domain, `http://localhost:PORT`, `http://127.0.0.1:PORT` and `http://[::1]:PORT`, where `PORT` is the port the server listens on inside the container (8080 unless you set `PORT`). With a remapped port, such as Docker's `-p 18087:8080`, a browser on `http://localhost:18087` sends that origin, so add it to `MEMORY_CRYSTAL_ALLOWED_ORIGINS`. The origin must be written exactly as a browser sends it. On a server with a public domain, a `localhost` origin works only when it is listed in `MEMORY_CRYSTAL_ALLOWED_ORIGINS`. Only Railway and Render tell the server its public domain: behind your own HTTPS proxy, list your address there too. MCP apps send no `Origin` and are not affected. To let a browser-based tool at another address connect, set `MEMORY_CRYSTAL_ALLOWED_ORIGINS` to its origins, separated by commas, such as `https://inspector.example.com,http://localhost:6274`. Only exact origins work: no paths and no wildcards. The server answers the browser's preflight (`OPTIONS`) for these origins and sends `Access-Control-Allow-Origin` with each answer; the tool still needs the key.
+- Your OpenRouter key never reaches the database: the server adds it to each call itself.
 - Only the gateway is reachable from outside. The database's admin port and the search model listen inside the container only.
 - The container starts as root only to prepare the volume, which hosts create as root. Every service then runs as the unprivileged user `node`, without a way to regain rights.
 
@@ -143,11 +160,13 @@ If you started your server without this file, create it from the running contain
 
 On its next start the server updates the database schema and keeps your memories. Take a backup first. Going back to an older version after an update is not supported.
 
+### Move an older server to EmbeddingGemma
+
+A server created before EmbeddingGemma keeps nomic-embed-text until you move it. EmbeddingGemma finds the right memory more often: on a 50-question test set it put the right memory first for every question, against 82% for nomic-embed-text, and it also answers across languages. To move, set `MEMORY_CRYSTAL_SEARCH_MODEL=embeddinggemma` and restart. The server re-reads every memory in the background, about 1,000 memories in 8 minutes. The log says `Moved to embeddinggemma` when it is done. While the move runs, search keeps working: memories already re-read are found by meaning, and the rest by their words. A restart continues the move, and the old vectors are kept until the move is done. To go back, set `MEMORY_CRYSTAL_SEARCH_MODEL=nomic-embed-text` and restart. If the move has not finished, going back puts the old vectors back straight away.
+
 ## What is not included yet
 
 - The web dashboard. Use your AI app's memory tools.
-- Automatic extraction of memories from raw chats, which needs an AI provider key. Memories your assistant saves on purpose, message search and recall all work.
-- Links to download stored files.
 - Built-in backups. See [Keep it safe](#keep-it-safe).
 
 ## Troubleshooting

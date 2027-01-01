@@ -7,7 +7,7 @@
 // A request is bound to the home (ILL-1652): `ownedConnection` connects first and sends nothing until the server end of that very
 // connection is shown to be held by this home's recorded backend, so a server that replaced it after a check never gets the token.
 import { once } from "node:events";
-import { lstat, readdir, readFile, readlink } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -77,7 +77,7 @@ async function recordedPids(home) {
  */
 export async function homeBackendState(home, { port, sitePort }) {
   if (process.platform !== "linux") {
-    const dataDir = join(home, HOME_LAYOUT.backend);
+    const dataDir = join(await realpath(home).catch(() => home), HOME_LAYOUT.backend);
     return platformBackendState(process.platform, await recordedRuns(dataDir), dataDir, { port, sitePort }, INSTANCE_NAME);
   }
   const [api, site] = await Promise.all([listeningSockets(port), listeningSockets(sitePort)]);
@@ -115,7 +115,7 @@ async function heldByHome(home, inode) {
 /** Who accepted the connection from local port `from`: `owned`, `other`, `pending` (not accepted yet) or `lost` (no such connection). */
 async function accepted(home, port, from) {
   if (process.platform !== "linux") {
-    const dataDir = join(home, HOME_LAYOUT.backend);
+    const dataDir = join(await realpath(home).catch(() => home), HOME_LAYOUT.backend);
     return platformAccepted(process.platform, await recordedRuns(dataDir), dataDir, port, from, INSTANCE_NAME).catch((cause) => {
       throw new LocalInstallError("BACKEND_NOT_OWNED", `The server on 127.0.0.1:${port} could not be verified (${cause.message}); nothing was sent to it`, { cause });
     });

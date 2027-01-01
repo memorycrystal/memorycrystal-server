@@ -9,18 +9,23 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { assertPinnedDigest, checkModelName, checkOllama, DEFAULT_OLLAMA_MODEL } from "../local/src/cli/ollama.mjs";
+import { readOwnJson, writeOwnJson } from "../local/src/convex-backend/data-dir.mjs";
 import { ensureConvexBackend } from "../local/src/convex-backend/index.mjs";
 import { acquireFileLock } from "../local/src/convex-backend/lock.mjs";
 import { removeTree } from "../local/src/convex-backend/remove-tree.mjs";
+import { callFunction, mintAdminKey, setDeploymentEnv } from "../local/src/local/admin.mjs";
 import { HOME_LAYOUT, initLocalMemoryCrystal } from "../local/src/local/init.mjs";
 import { ConfigError, INTERNAL_PORTS, readConfig } from "./config.mjs";
 import { createGateway } from "./gateway.mjs";
+import { MOVE_JOURNAL, claimedSide, moveSearchModel, moveTarget, requestedSearchModel } from "./model-move.mjs";
 import { createModelQueue } from "./model-queue.mjs";
+import { OFF_MESSAGE } from "./oauth.mjs";
+import { createProviderProxy } from "./provider-proxy.mjs";
 import { clearLeftoverRuns } from "./recovery.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OLLAMA_ROOT = "/opt/ollama";
-/** The model a new server starts with. It never changes afterwards: stored vectors only compare with the model that made them. */
+/** The model a new server starts with. Afterwards only the owner changes it, with MEMORY_CRYSTAL_SEARCH_MODEL. */
 const NEW_SERVER_MODEL = "embeddinggemma:300m-qat-q8_0";
 /** The model behind its queue, so a recall never waits for a burst of saves. */
 const OLLAMA_URL = `http://127.0.0.1:${INTERNAL_PORTS.ollama}`;
@@ -32,9 +37,10 @@ let backend = null;
 let server = null;
 let shutdown = null;
 
-/** The model logs dozens of lines at each start and ten more for every text, which buries everything else. Only trouble is kept. */
+/** The model logs dozens of lines at each start and ten more for every text, which buries everything else. Only trouble, and
+ * the number of threads it computes with, is kept. */
 const isModelNoise = (line) => /^\[GIN\].*\| 200 \|/.test(line) ||
-  !/^\[GIN\]|level=(?:WARN|ERROR|FATAL)|\b(?:error|panic|fatal|fail(?:ed|ure)?|killed|out of memory|unable)\b/i.test(line);
+  !/^\[GIN\]|level=(?:WARN|ERROR|FATAL)|system_info: n_threads = |\b(?:error|panic|fatal|fail(?:ed|ure)?|killed|out of memory|unable)\b/i.test(line);
 
 /** Starts a service with only the environment it needs: never the owner's key. An exit nobody asked for ends the whole server. */
 function startChild(name, command, args, env, isNoise = null) {
@@ -66,6 +72,7 @@ function stop(exitCode, reason) {
       await Promise.race([once(server, "close"), sleep(6_000)]);
     }
     await starting.catch(() => {}); // an aborted start stops its own database
+    await Promise.race([moving, sleep(5_000)]);
     await backend?.stop().catch((error) => { process.exitCode = 1; log(`The database did not stop cleanly: ${error.message}`); });
     for (const { child, exited } of children) {
       child.kill("SIGTERM");
@@ -119,6 +126,13 @@ async function start(config, state) {
   const modelQueue = createModelQueue({ target: INTERNAL_PORTS.model });
   modelQueue.once("error", (error) => stop(1, `the model queue failed: ${error.message}`));
   modelQueue.listen(INTERNAL_PORTS.ollama, "127.0.0.1");
+  if (config.extraction.key) {
+    const proxy = createProviderProxy({ apiKey: config.extraction.key, dailyLimit: config.extraction.dailyLimit, usageFile: join(config.home, "extraction-usage.json"), log });
+    proxy.server.once("error", (error) => stop(1, `the AI provider proxy failed: ${error.message}`));
+    proxy.server.listen(INTERNAL_PORTS.provider, "127.0.0.1");
+    state.extraction = proxy.status;
+    log(`Automatic memories are on: saved conversations go to OpenRouter, at most ${config.extraction.dailyLimit} calls a day`);
+  } else if (config.extraction.problem) log(`Automatic memories are off: ${config.extraction.problem}`);
   if (config.container) {
     const { cleared, left } = await clearLeftoverRuns(join(config.home, HOME_LAYOUT.backend), { acquireFileLock, removeTree });
     if (left.length > 0) log(`Could not delete the temporary files of an earlier run (${left.join(", ")}). They only use disk space.`);
@@ -127,29 +141,52 @@ async function start(config, state) {
   log("Preparing the database program");
   const { binaryPath } = await databaseProgram(config.cacheDir);
 
-  const instance = await readFile(join(config.home, HOME_LAYOUT.instance), "utf8").then(JSON.parse, (error) => (error.code === "ENOENT" ? null : Promise.reject(error)));
-  const model = instance ? checkModelName(instance.deploymentEnv?.CRYSTAL_OLLAMA_EMBEDDING_MODEL ?? DEFAULT_OLLAMA_MODEL) : NEW_SERVER_MODEL;
-  log(`Checking the embedding model (${model})`);
-  await waitFor("Ollama", () => checkOllama(OLLAMA_URL, model), 60_000);
-  const { digest } = await checkOllama(OLLAMA_URL, model, { embed: true });
-  const pinned = instance?.deploymentEnv?.CRYSTAL_OLLAMA_EMBEDDING_DIGEST;
-  if (pinned) assertPinnedDigest(model, pinned, digest);
-
-  log("Starting the database (the first start, or an update, takes a minute or two)");
-  const result = await initLocalMemoryCrystal({
-    home: config.home, binaryPath, artifactDir: join(root, "backend"), keepRunning: true, signal: stopping.signal,
-    port: INTERNAL_PORTS.backend, sitePort: INTERNAL_PORTS.site,
-    deploymentEnv: {
-      CRYSTAL_EMBEDDING_PROFILE: "local-ollama", CRYSTAL_OLLAMA_URL: OLLAMA_URL,
-      CRYSTAL_OLLAMA_EMBEDDING_MODEL: model, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest,
-    },
-    runtimeEnv: {
-      // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
-      CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic",
-      // Only finds candidates: sameMemory.ts then demands the same title and text.
-      MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD: "0.8",
-    },
+  const instancePath = join(config.home, HOME_LAYOUT.instance);
+  const journalPath = join(config.home, MOVE_JOURNAL);
+  const requested = requestedSearchModel();
+  let instance = await readFile(instancePath, "utf8").then(JSON.parse, (error) => (error.code === "ENOENT" ? null : Promise.reject(error)));
+  const journal = await readOwnJson(journalPath);
+  const embedding = async (model, pinned) => {
+    log(`Checking the embedding model (${model})`);
+    await waitFor("Ollama", () => checkOllama(OLLAMA_URL, model), 60_000);
+    const { digest } = await checkOllama(OLLAMA_URL, model, { embed: true });
+    if (pinned) assertPinnedDigest(model, pinned, digest);
+    return { model, digest };
+  };
+  const saveModel = async ({ model, digest }) => {
+    instance = { ...instance, deploymentEnv: { ...instance.deploymentEnv, CRYSTAL_OLLAMA_EMBEDDING_MODEL: model, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest } };
+    await writeOwnJson(instancePath, instance, true);
+  };
+  const init = async () => {
+    const env = instance?.deploymentEnv;
+    const { model, digest } = await embedding(instance ? checkModelName(env?.CRYSTAL_OLLAMA_EMBEDDING_MODEL ?? DEFAULT_OLLAMA_MODEL) : requested ?? NEW_SERVER_MODEL, env?.CRYSTAL_OLLAMA_EMBEDDING_DIGEST);
+    log("Starting the database (the first start, or an update, takes a minute or two)");
+    return initLocalMemoryCrystal({
+      home: config.home, binaryPath, artifactDir: join(root, "backend"), keepRunning: true, signal: stopping.signal,
+      port: INTERNAL_PORTS.backend, sitePort: INTERNAL_PORTS.site,
+      deploymentEnv: {
+        CRYSTAL_EMBEDDING_PROFILE: "local-ollama", CRYSTAL_OLLAMA_URL: OLLAMA_URL,
+        CRYSTAL_OLLAMA_EMBEDDING_MODEL: model, CRYSTAL_OLLAMA_EMBEDDING_DIGEST: digest,
+      },
+      runtimeEnv: {
+        // The wake briefing depends on both: nothing records conversations here, and hybrid mode names other tools.
+        CRYSTAL_AUTOMATIC_CAPTURE: "off", CRYSTAL_TOOL_MODE: config.toolMode ?? "classic",
+        // Only finds candidates: sameMemory.ts then demands the same title and text.
+        MEMORY_CRYSTAL_NEAR_DEDUPE_THRESHOLD: "0.8",
+        CRYSTAL_LOCAL_EXTRACTION_URL: config.extraction.key ? `http://127.0.0.1:${INTERNAL_PORTS.provider}` : "off",
+        CRYSTAL_OAUTH_ISSUER: config.publicUrl ?? "off",
+        CRYSTAL_OAUTH_CONSENT_URL: config.publicUrl ? `${config.publicUrl}/oauth/consent` : "off",
+      },
+    });
+  };
+  const result = await init().catch(async (error) => {
+    // A move stopped between claiming the index for its new model and recording that model here: the index names the other one.
+    const other = claimedSide(journal, error);
+    if (!other) throw error;
+    await saveModel(other);
+    return init();
   });
+  instance = JSON.parse(await readFile(instancePath, "utf8"));
   backend = result.backend;
   backend.exited.then(({ expected, code, signal }) => { if (!expected) stop(1, `the database stopped (code ${code}, signal ${signal})`); });
   if (result.deployed) log(`Installed Memory Crystal ${result.version}`);
@@ -165,14 +202,39 @@ async function start(config, state) {
   state.token = JSON.parse(await readFile(join(config.home, HOME_LAYOUT.identity), "utf8")).localToken;
   state.ready = true;
   log("Ready");
+
+  const current = instance.deploymentEnv.CRYSTAL_OLLAMA_EMBEDDING_MODEL;
+  const target = moveTarget({ requested, current, journal });
+  if (!target) return;
+  const from = journal?.phase !== "running" ? { model: current, digest: instance.deploymentEnv.CRYSTAL_OLLAMA_EMBEDDING_DIGEST }
+    : journal.to.model === target ? journal.from : journal.to;
+  const to = await embedding(target, [journal?.from, journal?.to].find((side) => side?.model === target)?.digest);
+  const adminKey = await mintAdminKey(binaryPath, instance, stopping.signal);
+  const move = {
+    from, to, saveModel, log, signal: stopping.signal,
+    call: (path, args) => callFunction(INTERNAL_PORTS.backend, adminKey, path, args, { signal: stopping.signal, timeoutMs: 600_000 }),
+    setEnv: (values) => setDeploymentEnv(INTERNAL_PORTS.backend, adminKey, values, stopping.signal),
+    writeJournal: (record) => writeOwnJson(journalPath, record, true),
+  };
+  moving = (async () => {
+    for (;;) {
+      try { return await moveSearchModel(move); } catch (error) {
+        if (stopping.signal.aborted) return;
+        log(`The move to ${to.model} stopped (${error.message}); trying again in a minute. Search keeps working meanwhile.`);
+        await sleep(60_000, undefined, { signal: stopping.signal }).catch(() => {});
+      }
+    }
+  })();
 }
 
 let starting = Promise.resolve();
+let moving = Promise.resolve();
 try {
   const config = readConfig();
-  const state = { ready: false, token: null };
+  const state = { ready: false, token: null, extraction: () => ({ state: config.extraction.problem ? "failing" : "off", note: config.extraction.problem }) };
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => stop(0, signal));
-  server = createGateway({ apiKey: config.apiKey, state, publicDomain: config.publicDomain, allowedOrigins: config.allowedOrigins });
+  server = createGateway({ apiKey: config.apiKey, state, publicDomain: config.publicDomain, publicUrl: config.publicUrl, allowedOrigins: config.allowedOrigins });
+  if (!config.publicUrl) log(OFF_MESSAGE);
   server.once("error", (error) => stop(1, `the gateway failed: ${error.message}`));
   server.listen(config.port, () => log(`Listening on port ${config.port}`));
   starting = start(config, state);

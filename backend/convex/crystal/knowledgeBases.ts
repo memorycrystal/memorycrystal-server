@@ -29,7 +29,7 @@ import {
 import { metric } from "./metrics";
 import { scheduleMemoryEmbedding } from "./embedRetry";
 import { embedTextsWithUserOpenRouter, embedTextWithUserOpenRouter } from "./embeddings";
-import { localRecallTuning, scaleVectorScore, type EmbeddingPurpose } from "./localEmbeddings";
+import { localRecallTuning, producedVectorModel, scaleVectorScore, type EmbeddingPurpose } from "./localEmbeddings";
 import { logError } from "./crypto";
 import { getMemoryEffectiveText, isCompactRecallEnabled } from "./memoryText";
 import { sha256Hex } from "./crypto";
@@ -2892,6 +2892,7 @@ export const backfillKBEmbeddings = internalAction({
           Array.from({ length: Math.ceil(patchItems.length / PATCH_CHUNK_SIZE) }, (_, i) =>
             ctx.runMutation(internal.crystal.mcp.patchMemoryEmbeddingBatch, {
               items: patchItems.slice(i * PATCH_CHUNK_SIZE, (i + 1) * PATCH_CHUNK_SIZE),
+              model: producedVectorModel(),
             })
           )
         );

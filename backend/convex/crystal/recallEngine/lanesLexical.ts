@@ -20,6 +20,7 @@ import { shapeLexicalCandidates } from "./lexicalShape";
 import { blockForeignSessions, hydrateTextDocs, textHitIds } from "./lexicalIo";
 import type { ParallelRecall, RecallRuntime } from "./types";
 import { logError } from "../crypto";
+import { localRecallTuning } from "../localEmbeddings";
 
 function skipTextSearch(state: RecallRuntime): boolean {
   return state.request.hasKnowledgeBaseScope || !state.reach.textAllowed || state.request.query.trim().length === 0;
@@ -311,7 +312,12 @@ async function rankHydratedLexical(state: RecallRuntime, hydrated: HydratedLexic
     });
   }
   const lexicalCandidates = hydrated.candidates;
-  if (hasRecencyIntent(state.request.query) && state.queryEmbedding && state.ports.scoreRecallCandidates) {
+  // During a move to another model, a candidate without a new vector is told apart from one that has a low score.
+  const scoreAll = localRecallTuning()?.wordsWithoutVector;
+  if (scoreAll && !state.queryEmbedding) {
+    for (const candidate of lexicalCandidates) if ((candidate.textMatchScore ?? 0) > 0) candidate.noVector = true;
+  }
+  if ((scoreAll || hasRecencyIntent(state.request.query)) && state.queryEmbedding && state.ports.scoreRecallCandidates) {
     const vectorHitIds = new Set(state.memories.map((memory: any) => String(memory?._id ?? "")));
     const scoreCandidates = lexicalCandidates
       .filter((candidate) => !vectorHitIds.has(candidate._id) && (candidate.textMatchScore ?? 0) > 0)
@@ -319,21 +325,25 @@ async function rankHydratedLexical(state: RecallRuntime, hydrated: HydratedLexic
         (right.textMatchScore ?? 0) - (left.textMatchScore ?? 0) ||
         Number(right.createdAt ?? 0) - Number(left.createdAt ?? 0),
       )
-      .slice(0, 100);
+      .slice(0, scoreAll ? undefined : 100);
     if (scoreCandidates.length > 0) {
       try {
-        const scored = await state.ports.scoreRecallCandidates({
-          userId: state.ports.userId,
-          memoryIds: scoreCandidates.map((candidate) => candidate._id),
-          queryEmbedding: state.queryEmbedding,
-        });
-        const scoresById = new Map<string, number>();
-        for (const row of scored) {
-          if (Number.isFinite(row.score)) scoresById.set(String(row.memoryId), row.score);
-        }
-        for (const candidate of scoreCandidates) {
-          const score = scoresById.get(candidate._id);
-          if (score !== undefined) candidate.vectorScore = score;
+        for (let start = 0; start < scoreCandidates.length; start += 100) {
+          const page = scoreCandidates.slice(start, start + 100);
+          const scored = await state.ports.scoreRecallCandidates({
+            userId: state.ports.userId,
+            memoryIds: page.map((candidate) => candidate._id),
+            queryEmbedding: state.queryEmbedding,
+          });
+          const scoresById = new Map<string, number>();
+          for (const row of scored) {
+            if (Number.isFinite(row.score)) scoresById.set(String(row.memoryId), row.score);
+          }
+          for (const candidate of page) {
+            const score = scoresById.get(candidate._id);
+            if (score !== undefined) candidate.vectorScore = score;
+            else if (scoreAll) candidate.noVector = true;
+          }
         }
       } catch (err) {
         console.error("[recall] recency candidate vector scoring failed:", await logError(err, state.ports.userId));

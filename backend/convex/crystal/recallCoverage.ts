@@ -127,20 +127,21 @@ const HOUR = String.raw`(?:[01]?\d|2[0-3])`;
 const CLOCK_RANGE = String.raw`\s?(?:-|–|to|until|till|through|bis|à)\s?${HOUR}`;
 const AMOUNT = String.raw`\d+(?:[.,]\d+)*`;
 const DATE_OR_PRICE = new RegExp(String.raw`(?<![\p{L}\p{N}.,])\d{1,4}([-/.])\d{1,2}\1\d{1,4}(?!\p{N})|(?:\p{Sc}|(?<![\p{L}\p{N}])${CURRENCY})\s?${AMOUNT}(?:\s?[-–]\s?\p{Sc}?${AMOUNT})?|(?<![\p{L}\p{N}.,])${AMOUNT}(?:\s?[-–]\s?${AMOUNT})?\s?(?:\p{Sc}|${CURRENCY}(?!\p{L}))`, "gu");
-const TIME_GIVEN = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${HOUR}[:.][0-5]\d(?!\d)|${HOUR}\s?(?:[aApP]\.?[mM](?![\p{L}\p{N}])|[uU]hr(?!\p{L})|[hH](?:[0-5]\d)?(?![\p{L}\p{N}]))|0\d[0-5]\d(?!\d))`, "u");
-const CLOCK_NUMBER = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?:[aA]t|[uU]m|à|a las|alle|om|kl\.?|klockan|klokken|[fF]rom|[uU]ntil|till|bis|von|ab|dès)\s+${HOUR}(?:${CLOCK_RANGE})?|${HOUR}${CLOCK_RANGE})(?![\p{L}\p{N}]|[-/.]\d)(\s*\(|\s+[-–—]\s|\s*(?:[.,;:!?)\]](?!\d)|$)|\s+([\p{L}\p{M}]+))?`, "gu");
+const TIME_GIVEN = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${HOUR}[:.][0-5]\d(?!\d)|${HOUR}\s?(?:[aApP]\.?[mM](?![\p{L}\p{N}])|[uU]hr(?!\p{L})|[hH](?:[0-5]\d)?(?![\p{L}\p{N}])|\s+[lL]ocal\s+[tT]ime(?![\p{L}\p{N}]))|0\d[0-5]\d(?!\d))`, "u");
+const CLOCK_NUMBER = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?:[aA]t|[uU]m|à|a las|alle|om|kl\.?|klockan|klokken|[fF]rom|[uU]ntil|till|bis|von|ab|dès)\s+${HOUR}(?:${CLOCK_RANGE})?|${HOUR}${CLOCK_RANGE})(?![\p{L}\p{N}]|[-/.]\d)(\s*\(|\s+[-–—]\s|\s*(?:[.,;:!?)\]](?!\d)|$)|\s+([\p{L}\p{M}]+)(?=(?:\s+([\p{L}\p{M}]+))?))?`, "gu");
 const NAMED_TIME = /(?<![\p{L}\p{N}])(?:noon|midnight|midday)(?![\p{L}\p{N}])/iu;
-const CLOCK_FOLLOWERS = new Set("a ab aber about above across after against all along although am amid among an and another antes any après around as at au auf aux außer avant avec because before behalve behind below beside besides between beyond bis both but by cada chaque con daily das de del della dem den der des despite después det di die dopo du durante during dès e each een efter ein eine einem einen either el elke eller en et ett etter every except excepto few fino for from för före før für gli h hasta her het heure heures his horas hver i if il im in inside into its jede jeden jusqu l la las last le les like lo local los ma maar mais many med men met mit most my na nach near neither next nightly no nor o och oclock oder of off og ogni ohne on once onto op or ore other ou our outside over para past pendant per pero plus por pour prima på salvo sans sauf senza several sharp sin since so some than that the their then these this those though through throughout tijdens till to today todos tomorrow tonight tot tous toward towards tranne uden uhr un und under undtagen une unless unntatt until up upon utan uten utom uur van varje via von voor vor weekday weekdays weekend weekends wenn when whenever where whereas while with within without während y yet your zonder".split(" "));
+const CLOCK_FOLLOWERS = new Set("a ab aber about above across after against all along although am amid among an and another antes any après around as at au auf aux außer avant avec because before behalve behind below beside besides between beyond bis both but by cada chaque con daily das de del della dem den der des despite después det di die dopo du durante during dès e each een efter ein eine einem einen either el elke eller en et ett etter every except excepto few fino for from för före før für gli h hasta her het heure heures his horas hver i if il im in inside into its jede jeden jusqu l la las last le les like lo los ma maar mais many med men met mit most my na nach near neither next nightly no nor o och oclock oder of off og ogni ohne on once onto op or ore other ou our outside over para past pendant per pero plus por pour prima på salvo sans sauf senza several sharp sin since so some than that the their then these this those though through throughout tijdens till to today todos tomorrow tonight tot tous toward towards tranne uden uhr un und under undtagen une unless unntatt until up upon utan uten utom uur van varje via von voor vor weekday weekdays weekend weekends wenn when whenever where whereas while with within without während y yet your zonder".split(" "));
 
-function clockFollower(word: string | undefined): boolean {
+function clockFollower(word: string | undefined, next: string | undefined): boolean {
   if (word === undefined) return true;
   const plain = word.normalize("NFC").toLowerCase();
+  if (plain === "local") return next?.toLowerCase() === "time";
   return CLOCK_FOLLOWERS.has(plain) || clockDay(word) || TIME_ZONE.test(word);
 }
 
 function timeGiven(text: string): boolean {
   const plain = text.replace(DATE_OR_PRICE, " ");
-  return TIME_GIVEN.test(plain) || NAMED_TIME.test(text) || [...plain.matchAll(CLOCK_NUMBER)].some(([, follows, word]) => follows !== undefined && clockFollower(word));
+  return TIME_GIVEN.test(plain) || NAMED_TIME.test(text) || [...plain.matchAll(CLOCK_NUMBER)].some(([, follows, word, next]) => follows !== undefined && clockFollower(word, next));
 }
 
 function askedTimeMissing(query: string, memories: MemoryHit[]): boolean {

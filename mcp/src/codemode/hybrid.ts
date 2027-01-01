@@ -104,7 +104,7 @@ function offeredEntry(entry: CatalogueMethod, methodOf: ReadonlyMap<string, stri
 
 /** Words that ask for a method execute never offers. */
 const CHANGES_EXISTING = /\b(?:update|edit|correct|change|changing|modify|fix|rename|supersede|replace|forget|delete|remove|archive|empty|import)/i;
-const CLASSIC_ONLY_NOTE = "// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+const classicOnlyNote = (howToSwitch: string) => `// Methods that change, replace, delete or import existing data are not offered here. They need the classic tool mode (${howToSwitch}).`;
 const ROUTE_ASKS: Readonly<Record<string, { knowledgeBase: boolean; verbs: readonly string[] }>> = {
   crystal_forget: { knowledgeBase: false, verbs: ["forget", "delete", "remove", "erase", "archive"] },
   crystal_update: { knowledgeBase: false, verbs: ["update", "edit", "correct", "change", "modify", "fix", "rename"] },
@@ -198,6 +198,79 @@ export function hostCallRequest(method: string, path: string): AbortSignal | und
 
 const ADMISSION_TIMEOUT_MS = 5_000;
 
+/**
+ * On a server shared by many accounts: an account's execute calls run one at a time, up to `waiting` more wait their
+ * turn, and each account gets `runMs` of run time in any `windowMs`.
+ */
+export const ACCOUNT_LIMITS = Object.freeze({ waiting: 4, windowMs: 60_000, runMs: 20_000 });
+type Refusal = { error: string; message: string };
+type AccountUse = { running: boolean; waiting: Array<() => void>; runs: Array<{ at: number; ms: number }> };
+const accounts = new Map<string, AccountUse>();
+
+/** The run time the account has left in the window that ends now. */
+function timeLeft(account: string, now = Date.now()): number {
+  const use = accounts.get(account);
+  if (!use) return ACCOUNT_LIMITS.runMs;
+  use.runs = use.runs.filter((run) => run.at > now - ACCOUNT_LIMITS.windowMs);
+  return ACCOUNT_LIMITS.runMs - use.runs.reduce((sum, run) => sum + run.ms, 0);
+}
+
+/** Refuse a call for want of run time, saying when enough is back; `runningMs` is the run just stopped, not yet recorded. */
+function outOfTime(account: string, runningMs = 0, now = Date.now()): Refusal {
+  timeLeft(account, now);
+  let used = runningMs;
+  let back = now;
+  const runs = accounts.get(account)?.runs ?? [];
+  for (const run of runs) used += run.ms;
+  for (const run of runs) {
+    if (used < ACCOUNT_LIMITS.runMs) break;
+    used -= run.ms;
+    back = run.at + ACCOUNT_LIMITS.windowMs;
+  }
+  if (used >= ACCOUNT_LIMITS.runMs) back = now + ACCOUNT_LIMITS.windowMs;
+  const seconds = Math.max(1, Math.ceil((back - now) / 1000));
+  return { error: "rate_limited", message: `This API key used its ${ACCOUNT_LIMITS.runMs / 1000} seconds of execute time for the last minute. Try again in ${seconds} s.` };
+}
+
+/** Wait for the account's turn and claim it, or return why not. A claimed turn must be released. */
+export async function claimAccount(account: string, signal?: AbortSignal): Promise<Refusal | null> {
+  const cancelled = { error: "cancelled", message: "The request was cancelled while it waited; nothing ran." };
+  if (signal?.aborted) return cancelled;
+  if (accounts.size >= 10_000) {
+    for (const [key, idle] of accounts) if (!idle.running && idle.runs.every((run) => run.at <= Date.now() - ACCOUNT_LIMITS.windowMs)) accounts.delete(key);
+  }
+  const use = accounts.get(account) ?? { running: false, waiting: [], runs: [] };
+  accounts.set(account, use);
+  if (use.running) {
+    if (use.waiting.length >= ACCOUNT_LIMITS.waiting) {
+      return { error: "busy", message: `This API key already has an execute call running and ${ACCOUNT_LIMITS.waiting} waiting. Wait for them to finish, then try again.` };
+    }
+    const turn = await new Promise<boolean>((resolve) => {
+      const next = () => (signal?.removeEventListener("abort", cancel), resolve(true));
+      const cancel = () => (use.waiting.splice(use.waiting.indexOf(next), 1), resolve(false));
+      use.waiting.push(next);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+    if (!turn) return cancelled;
+  }
+  use.running = true;
+  if (timeLeft(account) > 0) return null;
+  const refusal = outOfTime(account);
+  releaseAccount(account, 0);
+  return refusal;
+}
+
+/** Record the run time and hand the turn to the next waiting call, which keeps it claimed. */
+export function releaseAccount(account: string, ms: number): void {
+  const use = accounts.get(account);
+  if (!use) return;
+  if (ms > 0) use.runs.push({ at: Date.now(), ms });
+  const next = use.waiting.shift();
+  if (next) return next();
+  use.running = false;
+  if (use.runs.length === 0) accounts.delete(account);
+}
+
 let runner: CodeModeRunner | null = null;
 /** One pool per process, started by the first execute. Classic mode never starts it. */
 function getRunner(): CodeModeRunner {
@@ -246,9 +319,13 @@ export interface HybridToolsOptions {
   admit?: (signal: AbortSignal) => Promise<void>;
   /** Redact one string of an execute error before it is serialized. */
   redact?: (text: string) => string;
+  /** On a shared server, who is calling (never the key itself): execute then keeps ACCOUNT_LIMITS for them. */
+  account?: string;
+  /** How a caller of this server reaches the classic tools. */
+  howToSwitch?: string;
 }
 
-export function createHybridTools({ catalogue, bindable = () => true, invoke, admit, redact = (text) => text }: HybridToolsOptions) {
+export function createHybridTools({ catalogue, bindable = () => true, invoke, admit, redact = (text) => text, account, howToSwitch = "CRYSTAL_TOOL_MODE=classic" }: HybridToolsOptions) {
   const methods = catalogue.methods.filter((entry) =>
     Object.prototype.hasOwnProperty.call(MCP_TOOLS, entry.tool) && resultSchema(entry.signature) !== undefined && bindable(entry.tool));
   const methodOf = new Map(methods.map((entry) => [entry.tool, entry.method]));
@@ -278,6 +355,41 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
     throw new Error(`the result does not match ${name}${at ? ` at ${at}` : ""}`);
   }
 
+  async function run(code: string, signal: AbortSignal | undefined, ran: (ms: number) => void = () => {}): Promise<CallToolResult> {
+    if (admit) {
+      const bounded = AbortSignal.any([AbortSignal.timeout(Math.max(ADMISSION_TIMEOUT_MS, limits.timeoutMs ?? 0)), ...(signal ? [signal] : [])]);
+      try {
+        await admit(bounded);
+      } catch {
+        // Nothing ran. The reason is not echoed: it may carry backend text.
+        return toolError(JSON.stringify({ error: signal?.aborted ? "cancelled" : "not_admitted", message: "Memory Crystal could not verify this caller; nothing ran." }));
+      }
+    }
+    // Host calls run from worker messages, whose async context belongs to whichever request
+    // started that worker. Binding here gives every host call this caller's context.
+    const call = AsyncResource.bind(async (method: string, callArgs: Record<string, unknown>, ctx: { signal: AbortSignal }) => {
+      const tool = toolByMethod.get(method); // the allowlist, checked again at invocation
+      if (tool === undefined) throw new Error("not available on this server");
+      ctx.signal.throwIfAborted();
+      const checked = checkArgs(tool, callArgs);
+      return checkResult(tool, await hostCall.run({ signal: ctx.signal, tool }, () => invoke(tool, checked)));
+    });
+    let cut = false;
+    const result = await getRunner().execute(code, {
+      host: { methods: [...toolByMethod.keys()], call },
+      limits,
+      signal,
+      timeLimit: account === undefined ? undefined : (timeoutMs) => {
+        const left = timeLeft(account);
+        cut = left < timeoutMs;
+        return cut ? Math.max(10, Math.ceil(left)) : timeoutMs;
+      },
+    });
+    ran(result.stats.ms - result.stats.queuedMs);
+    if (cut && !result.ok && result.code === "timeout") return toolError(JSON.stringify(outOfTime(account!, result.stats.ms - result.stats.queuedMs)));
+    return executeResult(result, redact, code);
+  }
+
   return {
     /** Agents often know the classic names, so an unknown-tool error says where a hidden tool went. */
     hiddenToolHint(name: string): string {
@@ -285,7 +397,7 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
       const method = offered.methods.find((entry) => entry.tool === name)?.method;
       return method
         ? `. This server runs in hybrid mode: call crystal.${method}(...) inside execute; search shows its arguments.`
-        : ". This server runs in hybrid mode, which leaves this tool out. It needs the classic tool mode (CRYSTAL_TOOL_MODE=classic).";
+        : `. This server runs in hybrid mode, which leaves this tool out. It needs the classic tool mode (${howToSwitch}).`;
     },
 
     search(args: unknown): CallToolResult {
@@ -294,37 +406,22 @@ export function createHybridTools({ catalogue, bindable = () => true, invoke, ad
       const result = searchCatalogue(offered, parsed.data.query, parsed.data.limit ?? 5);
       // The note comes first: the methods below it only resemble what was asked for.
       const routes = result.mode === "keyword" ? routeNotes(leftOut, parsed.data.query) : "";
-      const note = result.mode === "keyword" && (routes || CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " "))) ? `${CLASSIC_ONLY_NOTE}\n${routes}` : "";
+      const note = result.mode === "keyword" && (routes || CHANGES_EXISTING.test(parsed.data.query.replace(/_/g, " "))) ? `${classicOnlyNote(howToSwitch)}\n${routes}` : "";
       return { content: [{ type: "text", text: note + formatCatalogueSearch(result) }] };
     },
 
     async execute(args: unknown, signal?: AbortSignal): Promise<CallToolResult> {
       const parsed = executeInput.safeParse(args ?? {});
       if (!parsed.success) return toolError(`Invalid execute arguments: ${describeIssues(parsed.error)}`);
-      if (admit) {
-        const bounded = AbortSignal.any([AbortSignal.timeout(Math.max(ADMISSION_TIMEOUT_MS, limits.timeoutMs ?? 0)), ...(signal ? [signal] : [])]);
-        try {
-          await admit(bounded);
-        } catch {
-          // Nothing ran. The reason is not echoed: it may carry backend text.
-          return toolError(JSON.stringify({ error: signal?.aborted ? "cancelled" : "not_admitted", message: "Memory Crystal could not verify this caller; nothing ran." }));
-        }
+      if (account === undefined) return run(parsed.data.code, signal);
+      const refusal = await claimAccount(account, signal);
+      if (refusal) return toolError(JSON.stringify(refusal));
+      let ranMs = 0;
+      try {
+        return await run(parsed.data.code, signal, (ms) => (ranMs = ms));
+      } finally {
+        releaseAccount(account, ranMs);
       }
-      // Host calls run from worker messages, whose async context belongs to whichever request
-      // started that worker. Binding here gives every host call this caller's context.
-      const call = AsyncResource.bind(async (method: string, callArgs: Record<string, unknown>, ctx: { signal: AbortSignal }) => {
-        const tool = toolByMethod.get(method); // the allowlist, checked again at invocation
-        if (tool === undefined) throw new Error("not available on this server");
-        ctx.signal.throwIfAborted();
-        const checked = checkArgs(tool, callArgs);
-        return checkResult(tool, await hostCall.run({ signal: ctx.signal, tool }, () => invoke(tool, checked)));
-      });
-      const result = await getRunner().execute(parsed.data.code, {
-        host: { methods: [...toolByMethod.keys()], call },
-        limits,
-        signal,
-      });
-      return executeResult(result, redact, parsed.data.code);
     },
   };
 }

@@ -4,6 +4,7 @@ import { conflictRetryingHttpAction } from "./writeConflicts";
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { isOrdinaryApiKeyRecord } from "./httpAuth";
+import { oauthRouteAllowed } from "./oauthRules.helper";
 import { shapeMemoryForAgentRead } from "./recallEngine/response";
 import { redactSecrets } from "./redactSecrets";
 
@@ -39,12 +40,13 @@ async function requireAuth(
   const rawKey = extractBearerToken(request);
   if (!rawKey) return null;
   const keyHash = await sha256Hex(rawKey);
-  const keyRecord = await ctx.runQuery(internal.crystal.mcp.getApiKeyRecord, { keyHash });
+  const keyRecord = (await ctx.runQuery(internal.crystal.mcp.getApiKeyRecord, { keyHash }))
+    ?? (oauthRouteAllowed(rawKey, request.url) ? await ctx.runQuery(internal.crystal.oauth.accessRecord, { keyHash }) : null);
   if (!keyRecord || !keyRecord.active || typeof keyRecord.userId !== "string") return null;
   if (keyRecord.expiresAt && keyRecord.expiresAt < Date.now()) return null;
   if (!isOrdinaryApiKeyRecord(keyRecord)) return null;
   ctx.runMutation(internal.crystal.apiKeys.touchLastUsedAt, { keyHash }).catch(() => {});
-  return { userId: keyRecord.userId, keyHash };
+  return { userId: keyRecord.userId, keyHash: keyRecord.keyHash ?? keyHash };
 }
 
 async function withRateLimit(ctx: ActionCtx, keyHash: string, userId?: string): Promise<Response | null> {

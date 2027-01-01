@@ -12,8 +12,8 @@
  * per account per UTC day the run STARTED; a run that crosses midnight is
  * counted against its start day. Slots are reserved atomically in
  * crystalMemoryHealthSearchSlots before any search, and nothing searches while
- * the cost breaker is past "ok" for the surfaces it uses. The embedding calls are debited to the breaker up front; each recall
- * debits itself through the engine's own budget port. The probe never calls a
+ * the cost breaker is past "ok" for the surfaces it uses. Each batch debits its embedding calls to the breaker and gives
+ * back the ones it did not make; each recall debits itself through the engine's own budget port. The probe never calls a
  * rerank model.
  *
  * Only memory ids, ranks and result counts are stored. Query text lives in
@@ -206,6 +206,7 @@ async function recallTop(ctx: ActionCtx, userId: string, query: string, channel:
 }
 
 async function recallTopUnsafe(ctx: ActionCtx, userId: string, query: string, channel: string | undefined, work: MemoryHealthWork) {
+  work.embeddingCalls += 1;
   const embedded = await withTimeout(
     // Uncached on purpose: embedText/embedTextDetailed keep a module-level cache keyed by the input text,
     // and a probe query is derived from a memory title.
@@ -213,7 +214,6 @@ async function recallTopUnsafe(ctx: ActionCtx, userId: string, query: string, ch
     PROBE_CALL_TIMEOUT_MS,
     "probe embedding",
   );
-  work.embeddingCalls += 1;
   if (!embedded.ok) return null;
   const outcome = await withTimeout(
     runRecallEngine(
@@ -238,8 +238,7 @@ async function recallTopUnsafe(ctx: ActionCtx, userId: string, query: string, ch
  * after PROBE_BATCH_DEADLINE_MS. Items are the probe targets, then the
  * nonsense queries; the cursor indexes that list and is stored on the
  * snapshot between batches, so a retried batch resumes where the last
- * successful one stopped. The gate and the embedding debit run once, before
- * the first item.
+ * successful one stopped. The gate runs once, before the first item.
  */
 export async function runProbeStep(ctx: ActionCtx, input: ProbeInput, work: MemoryHealthWork): Promise<ProbeBatch> {
   const done = (section: ProbeSection): ProbeBatch => ({ section, nextCursor: null });
@@ -249,21 +248,37 @@ export async function runProbeStep(ctx: ActionCtx, input: ProbeInput, work: Memo
     const reason = await searchSkipReason(ctx, input, work, ["recall", "embedding"]);
     if (reason) return done(skipped(reason));
     if (!input.probeTargets.length) return done(skipped("no sampled memory has a usable title"));
-    const debit = await ctx.runMutation(internal.crystal.costBreaker.debitUserAndGlobal, {
-      userId: input.userId,
-      surface: "embedding",
-      estimatedEmbeddingCalls: items,
-      reason: "memoryHealth.probe",
-    });
-    if (debit.user.emergency || debit.global.emergency) return done(skipped("cost breaker is not ok"));
     section = { positives: [], negatives: [], embeddingCalls: 0, recallRuns: 0 };
   } else {
     section = input.probe ?? { positives: [], negatives: [], embeddingCalls: 0, recallRuns: 0 };
   }
 
+  const end = Math.min(items, input.probeCursor + PROBE_BATCH);
+  const debit = await ctx.runMutation(internal.crystal.costBreaker.debitUserAndGlobal, {
+    userId: input.userId,
+    surface: "embedding",
+    estimatedEmbeddingCalls: end - input.probeCursor,
+    reason: "memoryHealth.probe",
+  });
+  const madeBefore = work.embeddingCalls;
+  try {
+    if (debit.user.emergency || debit.global.emergency) return done({ ...section, skippedReason: "cost breaker is not ok" });
+    return await probeItems(ctx, input, section, end, work);
+  } finally {
+    const unmade = end - input.probeCursor - (work.embeddingCalls - madeBefore);
+    if (unmade > 0) {
+      await ctx.runMutation(internal.crystal.costBreaker.creditUnmadeEmbeddingCalls, {
+        userId: input.userId, surface: "embedding", dayKey: debit.dayKey, embeddingCalls: unmade,
+      });
+    }
+  }
+}
+
+async function probeItems(ctx: ActionCtx, input: ProbeInput, section: ProbeSection, end: number, work: MemoryHealthWork): Promise<ProbeBatch> {
+  const done = (result: ProbeSection): ProbeBatch => ({ section: result, nextCursor: null });
+  const items = input.probeTargets.length + NEGATIVE_PROBE_QUERIES.length;
   const started = Date.now();
   let cursor = input.probeCursor;
-  const end = Math.min(items, cursor + PROBE_BATCH);
   const tally = () => ({
     ...section,
     embeddingCalls: section.embeddingCalls + work.embeddingCalls,

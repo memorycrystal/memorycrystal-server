@@ -149,6 +149,14 @@ async function privateDir(path) {
  * can redirect it, and a self-hosted target makes no version or telemetry call.
  */
 export async function deployArtifact({ cliPath, artifactDir, url, adminKey, cliHome, signal, timeoutMs }) {
+  return convexCli(["deploy", "--typecheck", "disable", "--codegen", "disable"], { cliPath, cwd: artifactDir, url, adminKey, cliHome, signal, timeoutMs, code: "DEPLOY_FAILED", what: "convex deploy" });
+}
+
+export async function importSnapshot({ cliPath, artifactDir, url, adminKey, cliHome, zipPath, signal, timeoutMs = 600_000 }) {
+  return convexCli(["import", "--replace", "-y", "--format", "zip", zipPath], { cliPath, cwd: artifactDir, url, adminKey, cliHome, signal, timeoutMs, code: "IMPORT_FAILED", what: "convex import" });
+}
+
+async function convexCli(args, { cliPath, cwd, url, adminKey, cliHome, signal, timeoutMs, code, what }) {
   if (aborted(signal)) throw aborted(signal);
   const tmp = join(cliHome, "tmp");
   await privateDir(cliHome);
@@ -158,13 +166,13 @@ export async function deployArtifact({ cliPath, artifactDir, url, adminKey, cliH
   const handle = await open(envFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     await handle.writeFile(`CONVEX_SELF_HOSTED_URL=${url}\nCONVEX_SELF_HOSTED_ADMIN_KEY=${adminKey}\n`).finally(() => handle.close());
-    const result = await run(process.execPath, [cliPath, "deploy", "--typecheck", "disable", "--codegen", "disable", "--env-file", envFile], {
-      cwd: artifactDir, signal, timeoutMs, secrets: [adminKey],
+    const result = await run(process.execPath, [cliPath, ...args, "--env-file", envFile], {
+      cwd, signal, timeoutMs, secrets: [adminKey],
       env: { ...childEnv({ path: process.env.PATH, tmpDir: tmp, home: cliHome }), CI: "1", NO_COLOR: "1" },
     });
     if (aborted(signal)) throw aborted(signal);
-    if (result.timedOut) throw fail("DEPLOY_FAILED", `convex deploy did not finish within ${timeoutMs} ms:\n${result.output}`);
-    if (result.code !== 0) throw fail("DEPLOY_FAILED", `convex deploy failed (exit ${result.code ?? result.signal}):\n${result.output}`);
+    if (result.timedOut) throw fail(code, `${what} did not finish within ${timeoutMs} ms:\n${result.output}`);
+    if (result.code !== 0) throw fail(code, `${what} failed (exit ${result.code ?? result.signal}):\n${result.output}`);
   } finally {
     await rm(envFile, { force: true });
   }
