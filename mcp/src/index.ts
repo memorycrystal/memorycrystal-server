@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import express, { type ErrorRequestHandler, type Request } from "express";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -12,6 +13,7 @@ import { toTextResult } from "./result.js";
 import { mergeHealthServerBuild } from "./buildInfo.js";
 import { buildPreflightRecallRequest } from "./preflight-request-body.js";
 import { buildWriteRequestBody } from "./write-request-body.js";
+import { ACCESS_TOKEN_PREFIX, challenge, checkAccessToken, mountOAuth, oauthIssuer } from "./oauth.js";
 import { CODE_MODE_CATALOGUE } from "./contract/codeModeCatalogue.generated.js";
 import {
   createHybridTools,
@@ -231,7 +233,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
   const server = new McpServer(
     {
       name: "memory-crystal-streamable-http",
-      version: "0.10.2",
+      version: "0.11.0",
     },
     {
       capabilities: {
@@ -522,7 +524,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
       const raw = requireLists(await callMemoryCrystalApi<any>({
         path: "/api/mcp/wake",
         apiKey,
-        body: { channel, agentId: resolveAgentId(agentId, channel) },
+        body: { channel, agentId: resolveAgentId(agentId, channel), ...(toolMode === "classic" && resolveToolMode() === "classic" ? {} : { toolMode }) },
       }), "wake", "recentMemories", "recentMessages");
       return toTextResult({
         briefing: redactSecrets(raw.briefing),
@@ -831,7 +833,7 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
     }
   );
 
-  const hybrid = toolMode === "hybrid" ? registerHybridTools(server, registered, apiKey) : undefined;
+  const hybrid = toolMode === "hybrid" ? registerHybridTools(server, registered, apiKey, oauthSubjects.get(req)) : undefined;
   const listed = toolMode === "hybrid"
     ? [...HYBRID_CLASSIC_TOOLS.map((name) => ({ ...MCP_TOOLS[name], description: hybridDescription(name) })), HYBRID_TOOLS.search, HYBRID_TOOLS.execute]
     : Object.values(MCP_TOOLS);
@@ -891,21 +893,25 @@ export function createServer(req: Request, toolMode: ToolMode = resolveToolMode(
 /**
  * Hybrid mode: remove every classic tool but crystal_recall and crystal_remember, so a hidden
  * name is an unknown tool, and add search and execute. execute first verifies the caller's API key
- * with the authenticated health route, unless a gateway in front already did (MCP_CALLER_VERIFIED=1), then calls the removed handlers with that key after the
+ * with the authenticated health route, unless a private server's gateway in front already did (MCP_CALLER_VERIFIED=1), then calls the removed handlers with that key after the
  * shared runner checks the method and its arguments. Each offered handler's structuredContent is
- * the shape its catalogue declaration names (whyDidWe: WhyDidWeResult, both branches).
+ * the shape its catalogue declaration names (whyDidWe: WhyDidWeResult, both branches). Without such a gateway the
+ * server is shared by many accounts, so execute keeps ACCOUNT_LIMITS per key.
  */
-function registerHybridTools(server: McpServer, registered: Map<string, RegisteredTool>, apiKey: string | undefined) {
+function registerHybridTools(server: McpServer, registered: Map<string, RegisteredTool>, apiKey: string | undefined, oauthSubject?: string) {
   const handlers = new Map([...registered].map(([name, tool]) => [name, tool.handler as (args: unknown, extra: unknown) => unknown]));
   for (const [name, tool] of registered) {
     if (HYBRID_CLASSIC_TOOLS.includes(name)) continue;
     tool.remove();
     registered.delete(name);
   }
+  const privateServer = process.env.MCP_CALLER_VERIFIED === "1";
   const hybrid = createHybridTools({
     catalogue: CODE_MODE_CATALOGUE,
     redact: redactSecrets,
-    admit: process.env.MCP_CALLER_VERIFIED === "1" ? undefined : async (signal) => {
+    account: privateServer ? undefined : createHash("sha256").update(oauthSubject ?? apiKey ?? "").digest("hex"),
+    howToSwitch: `set ${TOOL_MODE_PARAM}=classic in this server's URL`,
+    admit: privateServer ? undefined : async (signal) => {
       await callMemoryCrystalApi({ path: MCP_TOOLS.crystal_health.route.path, apiKey, body: {}, signal });
     },
     invoke: async (tool, args) => {
@@ -1014,7 +1020,7 @@ async function handleMcpRequest(req: Request, res: express.Response) {
     return;
   }
   const body = Array.isArray(normalized) ? answerMalformedInBatch(normalized) : normalized;
-  const toolMode = resolveToolMode();
+  const toolMode = res.locals.toolMode as ToolMode;
   const server = createServer(req, toolMode);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -1063,6 +1069,9 @@ const allowedHosts = [
 // Not the SDK's createMcpExpressApp: its own JSON parser runs first and refuses bodies over 100 KB.
 const app = express();
 app.use(hostHeaderValidation([...new Set(allowedHosts)]));
+const OAUTH_ISSUER = oauthIssuer();
+const oauthSubjects = new WeakMap<object, string>();
+if (OAUTH_ISSUER) mountOAuth(app, OAUTH_ISSUER, getApiBaseUrl);
 app.use(express.json({ limit: "1mb", verify: (req, _res, buf) => { if (buf.length > 0) requestsWithBody.add(req); } }));
 
 /** The method name for the log. Any other text is a caller's own words, which could hold a secret or fake a log line. */
@@ -1070,6 +1079,24 @@ function loggedMethod(method: unknown): string {
   if (method === undefined) return "-";
   const known = /^(?:initialize|ping|(?:tools|resources|prompts|roots|resources\/templates)\/list|tools\/call|resources\/(?:read|subscribe|unsubscribe)|prompts\/get|completion\/complete|logging\/setLevel|notifications\/[a-z_]{1,20}(?:\/[a-z_]{1,20})?)$/;
   return typeof method === "string" && known.test(method) ? method : "(unknown method)";
+}
+
+const TOOL_MODE_PARAM = "tool_mode";
+
+/** The tool mode a request names in its URL (?tool_mode=hybrid), else the server's own. Any other value throws. */
+function requestToolMode(req: Request): ToolMode {
+  const asked = new URL(req.originalUrl, "http://localhost").searchParams.getAll(TOOL_MODE_PARAM);
+  if (asked.length === 0) return resolveToolMode();
+  const mode = asked.length === 1 ? asked[0].trim().toLowerCase() : "";
+  if (mode === "classic" || mode === "hybrid") return mode;
+  throw new Error(`${TOOL_MODE_PARAM} in the server URL must be given once, as "hybrid" for the four-tool list or "classic" for every tool. Leave it out for this server's default tool list.`);
+}
+
+/** A tools/call's tool name for the log when it is one this server knows. Any other text is the caller's own. */
+function loggedTool(message: unknown): string {
+  const name = (message as { params?: { name?: unknown } })?.params?.name;
+  const known = typeof name === "string" && (Object.prototype.hasOwnProperty.call(MCP_TOOLS, name) || name === HYBRID_TOOLS.search.name || name === HYBRID_TOOLS.execute.name);
+  return known ? name : "(unknown tool)";
 }
 
 /** The media types an MCP client may name. Everything else in Accept, quoted parameters included, is the client's own text. */
@@ -1087,7 +1114,7 @@ function loggedAccept(accept: string): string {
 // 1. Patch Accept header — SDK returns 406 unless both application/json and
 //    text/event-stream are present. Some clients (e.g. Codex) send narrower values.
 // 2. Log request metadata for discovery diagnostics (no secrets or bodies).
-app.use("/mcp", (req, res, next) => {
+app.use("/mcp", async (req, res, next) => {
   const originalAccept = req.headers.accept || "";
   const needs = [];
   if (!originalAccept.includes("application/json")) needs.push("application/json");
@@ -1099,17 +1126,27 @@ app.use("/mcp", (req, res, next) => {
   }
 
   // Extract MCP method name from JSON-RPC body (if parsed)
-  const mcpMethod = loggedMethod(Array.isArray(req.body) ? req.body[0]?.method : req.body?.method);
+  const first = Array.isArray(req.body) ? req.body[0] : req.body;
+  const mcpMethod = loggedMethod(first?.method);
   const hasAuth = Boolean(req.headers.authorization);
+  let modeError: string | undefined;
+  try {
+    res.locals.toolMode = requestToolMode(req);
+  } catch (error) {
+    modeError = (error as Error).message;
+  }
+  const tools = (Array.isArray(req.body) ? req.body : [req.body]).filter((message) => message?.method === "tools/call").map(loggedTool);
+  const tool = tools.length > 0 ? ` tool=${tools.slice(0, 10).join(",")}${tools.length > 10 ? `,+${tools.length - 10}` : ""}` : "";
 
   res.on("finish", () => {
     console.log(
       `[mcp] ${req.method} ${mcpMethod} accept=${loggedAccept(originalAccept)} ` +
-        `auth=${hasAuth} status=${res.statusCode} content-type=${res.getHeader("content-type") || "-"}`
+        `auth=${hasAuth} status=${res.statusCode} content-type=${res.getHeader("content-type") || "-"} mode=${res.locals.toolMode ?? "invalid"}${tool}`
     );
   });
 
   if (!hasAuth) {
+    if (OAUTH_ISSUER) res.set("WWW-Authenticate", challenge(OAUTH_ISSUER, req));
     res.status(401).json({
       jsonrpc: "2.0",
       error: {
@@ -1119,6 +1156,26 @@ app.use("/mcp", (req, res, next) => {
       id: req.body?.id ?? null,
     });
     return;
+  }
+  if (modeError) {
+    res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: modeError }, id: req.body?.id ?? null });
+    return;
+  }
+  const bearer = getApiKeyFromRequest(req);
+  if (OAUTH_ISSUER && bearer?.startsWith(ACCESS_TOKEN_PREFIX)) {
+    let check: Awaited<ReturnType<typeof checkAccessToken>>;
+    try {
+      check = await checkAccessToken(getApiBaseUrl(), OAUTH_ISSUER, bearer);
+    } catch {
+      res.status(503).json({ jsonrpc: "2.0", error: { code: -32000, message: "Sign-in could not be checked right now. Try again shortly." }, id: req.body?.id ?? null });
+      return;
+    }
+    if (!check.ok) {
+      res.set("WWW-Authenticate", challenge(OAUTH_ISSUER, req, "invalid_token"));
+      res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized. The sign-in has expired or was disconnected: sign in again." }, id: req.body?.id ?? null });
+      return;
+    }
+    oauthSubjects.set(req, check.subject);
   }
 
   next();

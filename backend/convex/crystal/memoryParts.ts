@@ -64,7 +64,7 @@ export function splitIntoSentences(text: string): TextPart[] {
 }
 
 /** The text a memory's parts are cut from: the whole content while retention keeps it, else the text its own vector has. */
-function partText(memory: Doc<"crystalMemories">): string {
+export function partText(memory: Doc<"crystalMemories">): string {
   const content = memory.content?.trim() ?? "";
   return content && !isRawContentTombstone(content) && !memory.rawContentWipedAt ? content : getMemoryEffectiveText(memory);
 }
@@ -160,13 +160,14 @@ export const replaceMemoryParts = internalMutation({
     memoryId: v.id("crystalMemories"),
     textHash: v.string(),
     parts: v.array(v.object({ start: v.number(), end: v.number(), embedding: v.array(v.float64()) })),
+    model: v.optional(v.string()),
   },
-  handler: async (ctx, { memoryId, textHash, parts }) => {
+  handler: async (ctx, { memoryId, textHash, parts, model }) => {
     const memory = await ctx.db.get(memoryId);
     if (!memory || memory.archived || (await sha256Hex(partText(memory))) !== textHash) return { written: 0 };
     // The memory's own vector row holds the scope that recall filters by, so both always agree.
     const main = await ctx.db.query("crystalMemoryEmbeddings").withIndex("by_memoryId", (q) => q.eq("memoryId", memoryId)).first();
-    if (!main) return { written: 0 };
+    if (!main || (model !== undefined && main.model !== model)) return { written: 0 };
     await deleteMemoryParts(ctx, memoryId);
     const scope: PartScope & { conversationUserId?: string } = {
       userId: memory.userId,

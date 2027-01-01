@@ -13,8 +13,8 @@ export interface CodeModeHost {
   /** Result must be JSON-serializable. Honour `signal` before committing writes. */
   call(method: string, args: Record<string, unknown>, ctx: { signal: AbortSignal }): unknown;
 }
-/** `signal`: caller cancellation; it ends the execution and terminates its worker. */
-export type ExecuteOptions = { host: CodeModeHost; limits?: Partial<CodeModeLimits>; signal?: AbortSignal };
+/** `signal`: caller cancellation; it ends the execution and terminates its worker. `timeLimit`: called when a worker starts the execution with its timeoutMs; a smaller whole number of at least 10 ms replaces it. */
+export type ExecuteOptions = { host: CodeModeHost; limits?: Partial<CodeModeLimits>; signal?: AbortSignal; timeLimit?: (timeoutMs: number) => number };
 // maxQueue: executions waiting for a worker (more fail with "busy"); hardKillGraceMs: after
 // timeoutMs, before the worker is terminated; workerUrl and now (a monotonic millisecond clock): tests only.
 export type CodeModeRunnerOptions = Partial<Record<"poolSize" | "maxQueue" | "startupTimeoutMs" | "hardKillGraceMs", number>> & {
@@ -120,8 +120,11 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
 
   function execute(code: string, opts: ExecuteOptions): Promise<CodeModeResult> {
     const t0 = performance.now();
-    const stats: CodeModeStats = { ms: 0, hostCalls: 0, hostCallsAbortedAtEnd: 0, workerRecycled: false };
-    const result = (outcome: CodeModeOutcome): CodeModeResult => ({ ...outcome, stats: { ...stats, ms: performance.now() - t0 } });
+    const stats: CodeModeStats = { ms: 0, queuedMs: -1, hostCalls: 0, hostCallsAbortedAtEnd: 0, workerRecycled: false };
+    const result = (outcome: CodeModeOutcome): CodeModeResult => {
+      const ms = performance.now() - t0;
+      return { ...outcome, stats: { ...stats, ms, queuedMs: stats.queuedMs < 0 ? ms : stats.queuedMs } };
+    };
     const early = (c: CodeModeErrorCode, error: string) => Promise.resolve(result({ ok: false, code: c, error, logs: [] }));
     let limits: CodeModeLimits;
     let allowed: Set<string>;
@@ -139,7 +142,7 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
     if (opts.signal?.aborted) return early("cancelled", "CancelledError: execution cancelled by the caller");
     if (!idle.length && slots.size >= poolSize && queued() >= maxQueue) return early("busy", `Code Mode runner is busy (queue limit ${maxQueue})`);
     const script = buildGuestScript(code, [...allowed], limits);
-    const timeoutError = `TimeoutError: execution exceeded ${limits.timeoutMs} ms`;
+    let timeoutError = "";
 
     return new Promise<CodeModeResult>((resolve) => {
       const id = ++seq;
@@ -247,9 +250,18 @@ export function createCodeModeRunner(options: CodeModeRunnerOptions = {}): CodeM
         start(s) {
           slot = s;
           s.job = job;
-          deadline = now() + limits.timeoutMs;
-          hardKill = setTimeout(() => fail("timeout", timeoutError, true), limits.timeoutMs + graceMs);
-          post({ t: "run", id, script, limits });
+          stats.queuedMs = performance.now() - t0;
+          let asked: number;
+          try {
+            asked = opts.timeLimit?.(limits.timeoutMs) ?? limits.timeoutMs;
+          } catch {
+            return fail("invalid_input", "timeLimit failed", false);
+          }
+          const run = Number.isInteger(asked) && asked >= 10 && asked < limits.timeoutMs ? { ...limits, timeoutMs: asked } : limits;
+          timeoutError = `TimeoutError: execution exceeded ${run.timeoutMs} ms`;
+          deadline = now() + run.timeoutMs;
+          hardKill = setTimeout(() => fail("timeout", timeoutError, true), run.timeoutMs + graceMs);
+          post({ t: "run", id, script, limits: run });
         },
         fail: (c, error) => fail(c, error, false),
       };

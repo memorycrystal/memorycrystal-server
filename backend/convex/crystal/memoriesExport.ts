@@ -10,15 +10,15 @@ import { httpAction, internalQuery } from "../_generated/server";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { sha256Hex } from "./crypto";
-import { isOrdinaryApiKeyRecord } from "./httpAuth";
+import { isOrdinaryApiKeyRecord, rateLimitHeaders } from "./httpAuth";
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 
@@ -141,7 +141,7 @@ export const memoriesExport = httpAction(async (ctx, request) => {
     key: `memories-export:${keyHash}`,
   });
   if (!rateLimit.allowed) {
-    return json({ error: "Rate limit exceeded." }, 429);
+    return json({ error: "Rate limit exceeded." }, 429, rateLimitHeaders(rateLimit));
   }
   ctx.runMutation(internal.crystal.apiKeys.touchLastUsedAt, { keyHash }).catch(() => {});
 

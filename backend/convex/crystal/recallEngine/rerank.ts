@@ -55,6 +55,10 @@ export function buildRerankPrompt(query: string, candidates: any[]): string {
   ].join("\n");
 }
 
+export function rerankRetryPrompt(prompt: string): string {
+  return `${prompt}\nEach entry in "keep" must be a memory number written as a plain integer, such as 2, never quoted and never a title.`;
+}
+
 /** The reply as JSON, tolerating the trailing commas small models sometimes emit (`{"keep":[0,]}`). */
 function parseLenientJson(content: string): unknown {
   try {
@@ -128,7 +132,7 @@ export function parseRerankReply(content: string, count: number): number[] | nul
   return readRerankReply(content, count).keep;
 }
 
-type RerankFallbackDetails = { trace?: RerankTrace; fault?: RerankReplyFault } & Partial<RerankReplyShape>;
+type RerankFallbackDetails = { trace?: RerankTrace; fault?: RerankReplyFault; retry?: RerankReply["retry"] } & Partial<RerankReplyShape>;
 
 /**
  * One operator log line per fallback, counted by grepping `rerank_fallbacks=1`: counts, flags and allow-listed names
@@ -164,15 +168,18 @@ export async function rerankMemories(state: RecallRuntime, composed: any[]): Pro
   };
   if (state.recallBudget?.emergency) return fallback("cost_budget_exceeded");
   const reply: RerankReply = await state.timer
-    .measure("rerank", () => rerank.complete(buildRerankPrompt(state.request.query, candidates)))
+    .measure("rerank", () => rerank.complete(buildRerankPrompt(state.request.query, candidates), candidates.length))
     .catch(async (err: unknown) => {
       console.error("[recall] rerank_unavailable:", await logError(err, state.ports.userId));
       return { ok: false, reason: "provider_error" };
     });
-  if (!reply.ok) return fallback(reply.reason, { trace: reply.trace });
+  if (!reply.ok) return fallback(reply.reason, { trace: reply.trace, retry: reply.retry });
   const read = readRerankReply(reply.content, candidates.length);
-  if (!read.keep) return fallback("invalid_response", { trace: reply.trace, fault: read.fault, ...read.structure });
+  if (!read.keep) return fallback("invalid_response", { trace: reply.trace, fault: read.fault, ...read.structure, retry: reply.retry });
   const keep = read.keep;
+  if (reply.retry?.outcome === "rescued") {
+    console.warn(`[recall] rerank_retry_rescues=1 ${JSON.stringify({ cause: reply.retry.cause, candidates: candidates.length, trace: reply.trace })}`);
+  }
   state.diagnostics.rerank = { model: rerank.model, candidates: candidates.length, kept: keep.length, abstained: keep.length === 0 };
   return keep.map((index) => candidates[index]).slice(0, state.request.limit);
 }

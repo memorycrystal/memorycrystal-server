@@ -4,6 +4,8 @@ import { request } from "node:http";
 
 export const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
 export const DEFAULT_OLLAMA_MODEL = "nomic-embed-text";
+export const NEW_INSTALL_MODEL = "embeddinggemma:300m-qat-q8_0";
+export const NEW_INSTALL_DIGEST = "e84a7acc23943b7a589852cf6da122f0b925631b7884f297a001303dff54ffe6";
 /** The models ILL-1633 supports (convex/crystal/localEmbeddings.ts) and their native vector length. */
 const MODEL_DIMENSIONS = new Map([["nomic-embed-text", 768], ["nomic-embed-text:latest", 768], ["nomic-embed-text:v1.5", 768], ["embeddinggemma:300m-qat-q8_0", 768]]);
 const PROBE_TEXT = "memorycrystal provider check";
@@ -90,6 +92,23 @@ export async function checkOllama(baseUrl, model, { embed = false, timeoutMs = 6
     throw fail("PROVIDER_INVALID", `Ollama did not return a ${MODEL_DIMENSIONS.get(model)}-value ${model} embedding (HTTP ${answer.status})`);
   }
   return { ...result, dimensions: vector.length };
+}
+
+export async function pullModel(baseUrl, model, { timeoutMs = 30 * 60_000 } = {}) {
+  const answer = await ollamaJson(baseUrl, "/api/pull", { model, stream: false }, timeoutMs).catch((error) => {
+    throw fail("PROVIDER_UNAVAILABLE", `Ollama at ${baseUrl} could not download ${model} (${error.code ?? error.name}). Run: ollama pull ${model}`);
+  });
+  if (answer.status !== 200 || answer.body?.status !== "success") {
+    throw fail("MODEL_MISSING", `Ollama could not download ${model} (HTTP ${answer.status}${answer.body?.error ? `: ${answer.body.error}` : ""}). Run: ollama pull ${model}`);
+  }
+}
+
+export function assertNewInstallDigest(model, digest) {
+  if (model === NEW_INSTALL_MODEL && digest !== NEW_INSTALL_DIGEST) {
+    throw fail("PROVIDER_CHANGED",
+      `Ollama serves ${model} with digest ${digest.slice(0, 12)}, not ${NEW_INSTALL_DIGEST.slice(0, 12)} as pinned for new installs. ` +
+      `Run: ollama rm ${model} && ollama pull ${model}`);
+  }
 }
 
 /**

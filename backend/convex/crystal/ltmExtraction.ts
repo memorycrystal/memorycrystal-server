@@ -26,6 +26,7 @@ import { buildDistillationPrompt, deriveDistillationProfile } from "./distillati
 import { requestOpenRouter, recordMissingOpenRouterKey } from "./providerGateway";
 import { DEFAULT_MODEL, type DistillationModel } from "./distillationModels";
 import { isDistillationPaused } from "./distillationPause.helper";
+import { extractionEndpoint, localLimitRetryAt } from "./localExtraction.helper";
 import { logError, logLabel } from "./crypto";
 
 // Shared with reflectionCycle.ts and backlogDrain.ts so the mid-loop
@@ -412,6 +413,7 @@ async function resolveUserOpenRouterCredential(ctx: any, userId: string): Promis
   return await ctx.runQuery((internal as any).crystal.providerSettings.resolveOpenRouterKeyForUser, {
     userId,
     includeShared: false,
+    purpose: "extraction",
   }) as OpenRouterCredential;
 }
 
@@ -450,7 +452,7 @@ async function extractWindowMemories(
     userId,
     apiKey: credential.apiKey as string,
     keyLast4: credential.keyLast4 ?? null,
-    endpoint: "https://openrouter.ai/api/v1/chat/completions",
+    endpoint: extractionEndpoint(),
     source: "ltmExtraction.extractWindowMemories",
     body: {
       model: model.modelId,
@@ -475,6 +477,8 @@ async function extractWindowMemories(
     },
   });
 
+  const retryAt = localLimitRetryAt(gatewayResult);
+  if (retryAt !== null) throw new LocalLimitWait(claimToken, attemptKey, retryAt);
   if (!gatewayResult.ok) {
     throw new Error(
       `OpenRouter extraction failed: ${gatewayResult.status} ${gatewayResult.errorMessage ?? "unknown"}`,
@@ -1240,6 +1244,12 @@ class ExtractionWait extends Error {
   }
 }
 
+class LocalLimitWait extends Error {
+  constructor(public claimToken: string, public attemptKey: string, public retryAt: number) {
+    super("extraction_limit");
+  }
+}
+
 class DistillationPausedError extends Error {
   constructor(
     public claimToken: string,
@@ -1339,6 +1349,13 @@ async function extractWindowDurably(
         { attemptKey, userId, claimToken },
       );
       throw error;
+    }
+    if (error instanceof LocalLimitWait) {
+      await ctx.runMutation(
+        (internal as any).crystal.ltmExtraction.releasePausedExtractionAttempt,
+        { attemptKey, userId, claimToken },
+      );
+      throw new ExtractionWait(error.retryAt, error.message);
     }
     // A known HTTP/transport failure still crossed the paid-call boundary.
     // Retry with bounded backoff, preserving the source. An ambiguous outcome

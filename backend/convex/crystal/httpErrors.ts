@@ -43,7 +43,7 @@ const KNOWN_FAILURES: Array<[RegExp, number, string]> = [
   [/Knowledge base not found/, 404, "Knowledge base not found"],
   [/Knowledge-base lifecycle job not found/, 404, "Lifecycle job not found"],
   [/Knowledge base is archived/, 409, "Knowledge base is archived"],
-  [/kb-write-admission:/, 409, "This knowledge base is being changed by another operation. Try again shortly."],
+  [/kb-write-admission:/, 409, 'This knowledge base only accepts chunks that have a scope. Give every chunk a scope, or set the knowledge base\'s peerScopePolicy to "permissive".'],
   [/changed while this mutation was being run|OptimisticConcurrencyControlFailure|execution timed out|too many concurrent|ExpiredInQueue/i,
     503, "The server is busy with other requests. Try again in a few seconds."],
   [/InvalidCursor|Failed to parse cursor|invalid[ _]cursor/i, 400, "Invalid cursor. Use the cursor from the previous page, or none for the first page."],

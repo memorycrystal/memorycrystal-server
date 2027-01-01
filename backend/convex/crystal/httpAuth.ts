@@ -1,5 +1,6 @@
 import type { MutationCtx } from "../_generated/server";
 import { resolveCapacityPolicy } from "../../shared/capacityPolicy";
+import { oauthSubjectUser } from "./oauthRules.helper";
 
 type DbCtx = { db: Pick<MutationCtx["db"], "query" | "patch" | "insert"> };
 
@@ -29,8 +30,9 @@ export const RATE_LIMIT_MAX = 60;
 async function resolveRequestLimit(ctx: DbCtx, key: string): Promise<number | null> {
   const keyHash = key.includes(":") ? key.slice(key.lastIndexOf(":") + 1) : key;
   const keyRecord = await getApiKeyRecordByHash(ctx, keyHash);
-  if (!keyRecord?.userId) return RATE_LIMIT_MAX;
-  return resolveUserRequestLimit(ctx, keyRecord.userId);
+  const userId = keyRecord?.userId ?? await oauthSubjectUser(ctx, keyHash);
+  if (!userId) return RATE_LIMIT_MAX;
+  return resolveUserRequestLimit(ctx, userId);
 }
 
 export async function resolveUserRequestLimit(ctx: DbCtx, userId: string): Promise<number | null> {

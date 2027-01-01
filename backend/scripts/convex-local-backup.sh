@@ -32,7 +32,7 @@ wait_for_http() {
   return 1
 }
 sha256_file() { shasum -a 256 "$1" | awk '{print $1}'; }
-file_bytes() { stat -f %z "$1"; }
+file_bytes() { wc -c < "$1" | tr -d ' '; }
 safe_archive() {
   local archive=$1 entry
   gzip -t "$archive"
@@ -49,7 +49,7 @@ artifact_digest() {
   done | shasum -a 256 | awk '{print $1}'
 }
 artifact_count() { find "$1/storage/files" -type f 2>/dev/null | wc -l | tr -d ' '; }
-artifact_bytes() { find "$1/storage/files" -type f -exec stat -f %z {} + 2>/dev/null | awk '{s += $1} END {print s + 0}'; }
+artifact_bytes() { find "$1/storage/files" -type f -exec cat {} + 2>/dev/null | wc -c | tr -d ' '; }
 read_local_token() {
   local auth_file=${MEMORY_CRYSTAL_HOME:-$HOME/.memorycrystal}/local-auth.json
   [[ -f "$auth_file" ]] || return 1

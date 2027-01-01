@@ -194,8 +194,23 @@ export async function sampleStep(ctx: ActionCtx, input: StepInput, work: Work): 
       estimatedVectorQueryBytes: nearRows.length * COST_UNIT_BYTES.vectorQuery,
       reason: "memoryHealth.nearDuplicates",
     });
-    if (debit.user.emergency || debit.global.emergency) nearSkippedReason = "cost breaker is not ok";
-    else near = await nearTwins(ctx, input.userId, nearRows, work, avgDocBytes);
+    const searchedBefore = work.vectorSearches;
+    try {
+      if (debit.user.emergency || debit.global.emergency) nearSkippedReason = "cost breaker is not ok";
+      else near = await nearTwins(ctx, input.userId, nearRows, work, avgDocBytes);
+    } finally {
+      const unsearched = (nearRows.length - (work.vectorSearches - searchedBefore)) * COST_UNIT_BYTES.vectorQuery;
+      if (unsearched > 0) {
+        await ctx.runMutation(internal.crystal.costBreaker.creditUnexecuted, {
+          userId: input.userId,
+          surface: "cleanup",
+          receipt: { dayKey: debit.dayKey, applied: debit.applied, crossedEmergency: debit.crossedEmergency },
+          user: { vectorBytes: unsearched, textBytes: 0 },
+          global: { vectorBytes: unsearched, textBytes: 0 },
+          reason: "memoryHealth.nearDuplicates.unsearched",
+        });
+      }
+    }
   }
   return {
     metrics: {
@@ -225,6 +240,7 @@ async function nearTwins(ctx: ActionCtx, userId: string, rows: SampledRow[], wor
   const hitsByTarget = new Map<string, string[]>();
   for (let offset = 0; offset < targets.length; offset += NEAR_CONCURRENCY) {
     const slice = targets.slice(offset, offset + NEAR_CONCURRENCY);
+    work.vectorSearches += slice.length;
     const lists = await Promise.all(slice.map((target) =>
       ctx.runAction(internal.crystal.ltmHygiene.searchOneLtmNearDupNeighbor, {
         userId,
@@ -232,7 +248,6 @@ async function nearTwins(ctx: ActionCtx, userId: string, rows: SampledRow[], wor
         embedding: target.embedding,
         limit: NEAR_NEIGHBORS,
       })));
-    work.vectorSearches += slice.length;
     slice.forEach((target, i) => {
       hitsByTarget.set(target.id, lists[i].filter((hit) => hit.score >= NEAR_THRESHOLD).map((hit) => hit.memoryId));
     });

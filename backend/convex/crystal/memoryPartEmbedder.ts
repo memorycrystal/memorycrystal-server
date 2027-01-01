@@ -4,6 +4,7 @@ import { internalAction, internalMutation, internalQuery, type ActionCtx } from 
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { embedText } from "./embeddings";
+import { producedVectorModel } from "./localEmbeddings";
 import { memoryPartsProfile, PART_DIMENSIONS } from "./memoryParts";
 
 /** Convex does not rerun a job that a restart interrupted, so each attempt first queues the next one. */
@@ -71,7 +72,7 @@ async function writeParts(ctx: ActionCtx, memoryId: Id<"crystalMemories">): Prom
     const rest = (Date.now() - started) * REST;
     if (rest > 0) await new Promise((resolve) => setTimeout(resolve, rest));
   }
-  await ctx.runMutation(internal.crystal.memoryParts.replaceMemoryParts, { memoryId, textHash: source.textHash, parts });
+  await ctx.runMutation(internal.crystal.memoryParts.replaceMemoryParts, { memoryId, textHash: source.textHash, parts, model: producedVectorModel() });
   return true;
 }
 

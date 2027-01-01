@@ -40,8 +40,11 @@ import {
   mcpRateLimitCheck,
 } from "./crystal/mcp";
 import { memoriesExport } from "./crystal/memoriesExport";
+import { accountExport, accountSummaryRoute } from "./crystal/accountExport";
+import { accountImport, accountImportCheck, accountImportFile } from "./crystal/accountImport";
 import { turnCapture } from "./crystal/turnCapture";
 import { deviceStart, deviceStatus } from "./crystal/deviceHttp";
+import { oauthAuthorize, oauthOwnerApps, oauthOwnerConsent, oauthRegister, oauthToken, oauthTokenInfo } from "./crystal/oauthHttp";
 import {
   knowledgeBasesItem,
   knowledgeBasesRoot,
@@ -184,6 +187,11 @@ route({ path: "/api/mcp/trace", method: "POST", handler: mcpTrace });
 route({ path: "/api/mcp/snapshot", method: "POST", handler: mcpSnapshot });
 // API-key-authenticated paginated memory export (migration / GDPR).
 route({ path: "/api/memories", method: "GET", handler: memoriesExport });
+route({ path: "/api/account/summary", method: "GET", handler: accountSummaryRoute });
+route({ path: "/api/account/export", method: "GET", handler: accountExport });
+route({ path: "/api/account/import", method: "POST", handler: accountImport });
+route({ path: "/api/account/import/check", method: "POST", handler: accountImportCheck });
+route({ path: "/api/account/import/file", method: "POST", handler: accountImportFile });
 for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
   route({ pathPrefix: "/api/organic/", method, handler: removedOrganic });
 }
@@ -241,6 +249,13 @@ route({
 
 route({ path: "/api/device/start", method: "POST", handler: deviceStart });
 route({ path: "/api/device/status", method: "GET", handler: deviceStatus });
+route({ path: "/api/oauth/register", method: "POST", handler: oauthRegister });
+route({ path: "/api/oauth/authorize", method: "GET", handler: oauthAuthorize });
+route({ path: "/api/oauth/token", method: "POST", handler: oauthToken });
+route({ path: "/api/oauth/token-info", method: "GET", handler: oauthTokenInfo });
+route({ path: "/api/oauth/consent", method: "POST", handler: oauthOwnerConsent });
+route({ path: "/api/oauth/apps", method: "GET", handler: oauthOwnerApps });
+route({ path: "/api/oauth/apps", method: "POST", handler: oauthOwnerApps });
 // Backwards-compatible auth aliases
 route({ path: "/api/mcp-auth", method: "POST", handler: mcpAuth });
 route({ path: "/api/mcp/auth", method: "GET", handler: mcpAuth });

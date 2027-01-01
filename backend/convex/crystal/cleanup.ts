@@ -8,6 +8,7 @@ import { getMemoryEffectiveText, RAW_CONTENT_TOMBSTONE } from "./memoryText";
 import { rawContentExpiresAt } from "./retention";
 import { isProtectedSensoryCapture } from "./sensoryPolicy";
 import { embedTextWithUserOpenRouter, type OpenRouterCredential } from "./embeddings";
+import { producedVectorModel } from "./localEmbeddings";
 import { deleteMemoryVector, upsertMemoryVector } from "./memoryVectors";
 import {
   deleteCleanupProjectionForMemory,
@@ -440,6 +441,7 @@ export const tombstoneSensoryRawContent = internalMutation({
     expectedEffectiveTextHash: v.string(),
     expectedRawContentExpiresAt: v.optional(v.number()),
     expectedSensoryRawTtlDaysApplied: v.optional(v.number()),
+    model: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const existing = await ctx.db.get(args.memoryId);
@@ -486,6 +488,7 @@ export const tombstoneSensoryRawContent = internalMutation({
         userId: existing.userId,
         knowledgeBaseId: existing.knowledgeBaseId,
         embedding: args.embedding,
+        model: args.model,
       });
     } else {
       await deleteMemoryVector(ctx, args.memoryId);
@@ -859,6 +862,7 @@ const runRetentionCleanupForUser = async (
           expectedEffectiveTextHash,
           expectedRawContentExpiresAt: memory.rawContentExpiresAt,
           expectedSensoryRawTtlDaysApplied: memory.sensoryRawTtlDaysApplied,
+          model: producedVectorModel(),
         });
         if (result?.ok) {
           memoryIds.push(memory._id);
@@ -1300,6 +1304,7 @@ export const runCleanup = internalAction({
                 expectedEffectiveTextHash,
                 expectedRawContentExpiresAt: memory.rawContentExpiresAt,
                 expectedSensoryRawTtlDaysApplied: memory.sensoryRawTtlDaysApplied,
+                model: producedVectorModel(),
               });
               if (result?.ok) {
                 userMadeProgress = true;

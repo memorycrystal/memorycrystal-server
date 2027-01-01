@@ -380,6 +380,7 @@ export async function checkAndMergeNearDuplicate(
     createdAt?: number;
     extractionSessionKey?: string;
     extractionRunId?: string;
+    importedAt?: number;
   },
   vector: number[],
   expectedEffectiveTextHash: string,
@@ -389,7 +390,7 @@ export async function checkAndMergeNearDuplicate(
   const config = parseNearDedupeConfig(
     typeof process !== "undefined" ? (process.env as any) : {},
   );
-  if (memory.archived || memory.knowledgeBaseId) return { merged: false };
+  if (memory.archived || memory.knowledgeBaseId || memory.importedAt !== undefined) return { merged: false };
   if (memory.accessCount > 0) return { merged: false };
 
   const recordOutcome = async (

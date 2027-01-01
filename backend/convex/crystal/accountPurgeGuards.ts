@@ -35,6 +35,8 @@ const guardSources = [
   ["crystalUserProfiles", "by_user", "userId"],
   ["tenants", "by_userId", "userId"],
   ["crystalAssets", "by_user", "userId"],
+  ["crystalOAuthGrants", "by_user", "userId"],
+  ["crystalOAuthActivity", "by_user", "userId"],
 ] as const;
 export const GUARD_SOURCES = guardSources.filter(
   ([table]) => table in schema.tables,
@@ -155,6 +157,7 @@ export function decideGuards(
   const signals = [
     ["accountAge", "users", "_creationTime"],
     ["apiKey", "crystalApiKeys", "lastUsedAt"],
+    ["connectedApp", "crystalOAuthActivity", "lastUsedAt"],
     ["capture", "crystalDashboardTotals", "lastCaptureCreatedAt"],
     ["session", "crystalSessions", "lastActiveAt"],
     ["authSession", "authSessions", "_creationTime"],
@@ -214,6 +217,7 @@ export function decideGuards(
     "authAccounts",
     "crystalApiKeys",
     "crystalApiKeyRotations",
+    "crystalOAuthGrants",
     ...AUTH_CHILDREN.map((x) => x[0]),
   ].reduce((n, t) => n + (snapshot[t]?.length ?? 0), 0);
   if (

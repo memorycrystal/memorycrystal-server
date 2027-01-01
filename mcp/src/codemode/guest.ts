@@ -35,9 +35,9 @@ export type CodeModeErrorCode =
   | "invalid_input" | "guest_error" | "timeout" | "memory" | "output_limit"
   | "cancelled" | "worker_failed" | "busy" | "closed";
 
-// hostCalls: accepted; hostCallsAbortedAtEnd: still running at the end, each signalled;
+// queuedMs: waiting for a worker; hostCalls: accepted; hostCallsAbortedAtEnd: still running at the end, each signalled;
 // workerRecycled: the worker was terminated instead of returned to the pool.
-export type CodeModeStats = { ms: number; hostCalls: number; hostCallsAbortedAtEnd: number; workerRecycled: boolean };
+export type CodeModeStats = { ms: number; queuedMs: number; hostCalls: number; hostCallsAbortedAtEnd: number; workerRecycled: boolean };
 
 export type CodeModeOutcome =
   | { ok: true; value: unknown; logs: string[]; bodyWithoutValue?: true }

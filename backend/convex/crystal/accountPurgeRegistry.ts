@@ -206,6 +206,7 @@ const definitions = {
   crystalMemoryNodeLinks: single("by_purge_user"),
   crystalRelations: single("by_purge_user"),
   crystalNodes: single("by_purge_user"),
+  crystalAccountImports: single("by_purge_user"),
   crystalAssociations: {
     rule: { kind: "association" },
     access: { kind: "index", index: "by_purge_user", field: "userId" },
@@ -229,6 +230,12 @@ const definitions = {
   // Append new tables here: in-flight purge runs persist numeric indexes into PURGE_TABLE_NAMES and DATA_TABLES.
   localQueryEmbeddingCache: single("by_user"),
   localMemoryPartEmbeddings: single("by_user", "userId", ["userId", "conversationUserId"]),
+  crystalOAuthClients: exempt("App registrations belong to no account; unused ones expire after a day."),
+  crystalOAuthRequests: single("by_user"),
+  crystalOAuthGrants: single("by_user"),
+  crystalOAuthTokens: single("by_user"),
+  crystalOAuthActivity: single("by_user"),
+  localModelMoveVectors: single("by_user"),
 } satisfies Record<string, PurgeEntry>;
 
 export type PurgeTable = Extract<keyof typeof definitions, TableNames>;
@@ -249,6 +256,7 @@ export const AUTH_TABLES: PurgeTable[] = [
   "authAccounts",
   "crystalApiKeyRotations",
   "crystalApiKeys",
+  "crystalOAuthGrants",
 ];
 const first: PurgeTable[] = [
   "crystalMemories",

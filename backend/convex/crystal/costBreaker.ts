@@ -545,6 +545,27 @@ export const creditUnsentExternalCalls = internalMutation({
 });
 
 
+/** Takes back embedding calls debited for work that was then not done. Like external calls, they do not set the breaker
+ *  status. A credit never inserts a row or takes a count below zero. */
+export const creditUnmadeEmbeddingCalls = internalMutation({
+  args: { userId: v.string(), surface: surfaceValidator, dayKey: v.string(), embeddingCalls: v.number() },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const creditScope = async (scope: Scope, scopeId: string) => {
+      const row = await ctx.db.query("crystalCostBreakerLedger")
+        .withIndex("by_scope_day_surface", (q) =>
+          q.eq("scope", scope).eq("scopeId", scopeId).eq("dayKey", args.dayKey).eq("surface", args.surface))
+        .first();
+      if (!row) return;
+      await ctx.db.patch(row._id, {
+        estimatedEmbeddingCalls: Math.max(0, row.estimatedEmbeddingCalls - Math.max(0, args.embeddingCalls)),
+        updatedAt: now,
+      });
+    };
+    await Promise.all([creditScope("user", args.userId), creditScope("global", "global")]);
+  },
+});
+
 const LEDGER_SURFACES = [
   "recall",
   "kb",

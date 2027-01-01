@@ -9,6 +9,7 @@ import {
 import { internal } from "../_generated/api";
 import { stableUserId } from "./auth";
 import { isDistillationPaused } from "./distillationPause.helper";
+import { localExtractionBase } from "./localExtraction.helper";
 
 const WORKERS = 4;
 const LEASE_MS = 5 * 60_000;
@@ -77,12 +78,14 @@ export const enqueue = internalMutation({
       .withIndex("by_user", (q) => q.eq("userId", args.userId))
       .unique();
     if (old) {
-      // A newer nightly pass never unblocks failures or steals a worker lease.
+      // On the hosted service a newer nightly pass never unblocks failures; it never steals a worker lease.
       await ctx.db.patch(old._id, {
         cutoff: Math.max(args.cutoff, old.cutoff),
         ...(old.state === "completed"
           ? { state: "queued" as const, nextAt: Date.now() }
-          : {}),
+          : old.state === "blocked" && localExtractionBase()
+            ? { state: "queued" as const, nextAt: Date.now(), failures: 0, reason: undefined }
+            : {}),
         ...(paused ? { paused: true } : {}),
         updatedAt: Date.now(),
       });

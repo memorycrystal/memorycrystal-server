@@ -294,7 +294,7 @@ async function resolveAssetQuotaBytes(ctx: any, userId: string): Promise<number>
   return capacity.storageAdmissionBytes;
 }
 
-async function reserveAssetBytes(ctx: any, userId: string, bytes: number) {
+export async function reserveAssetBytes(ctx: any, userId: string, bytes: number) {
   const usage = await ctx.db
     .query("crystalAssetUsage")
     .withIndex("by_user", (q: any) => q.eq("userId", userId))
@@ -883,8 +883,8 @@ export const searchRecallableAssets = internalQuery({
 });
 
 export const markAssetProcessing = internalMutation({
-  args: { assetId: v.id("crystalAssets") },
-  handler: async (ctx, { assetId }) => {
+  args: { assetId: v.id("crystalAssets"), keepUpdatedAt: v.optional(v.boolean()) },
+  handler: async (ctx, { assetId, keepUpdatedAt }) => {
     const asset = await ctx.db.get(assetId);
     if (!asset) return { ok: false, reason: "not_found" as const };
     if (!canStartAssetProcessing(asset.status)) {
@@ -895,7 +895,7 @@ export const markAssetProcessing = internalMutation({
       await ctx.db.patch(assetId, {
         status: "failed",
         processingError: "retry limit exceeded",
-        updatedAt: Date.now(),
+        updatedAt: keepUpdatedAt ? asset.updatedAt : Date.now(),
       });
       return { ok: false, reason: "retry_limit" as const };
     }
@@ -903,15 +903,15 @@ export const markAssetProcessing = internalMutation({
       status: "processing",
       processingAttempts: attempts,
       processingError: undefined,
-      updatedAt: Date.now(),
+      updatedAt: keepUpdatedAt ? asset.updatedAt : Date.now(),
     });
     return { ok: true as const, asset, attempts };
   },
 });
 
 export const failAssetProcessing = internalMutation({
-  args: { assetId: v.id("crystalAssets"), error: v.string() },
-  handler: async (ctx, { assetId, error }) => {
+  args: { assetId: v.id("crystalAssets"), error: v.string(), keepUpdatedAt: v.optional(v.boolean()) },
+  handler: async (ctx, { assetId, error, keepUpdatedAt }) => {
     const asset = await ctx.db.get(assetId);
     if (!asset) return { ok: false, reason: "not_found" as const };
     if (!isProcessableAssetStatus(asset.status)) {
@@ -920,7 +920,7 @@ export const failAssetProcessing = internalMutation({
     await ctx.db.patch(assetId, {
       status: "failed",
       processingError: error,
-      updatedAt: Date.now(),
+      updatedAt: keepUpdatedAt ? asset.updatedAt : Date.now(),
     });
     return { ok: true as const };
   },
@@ -934,6 +934,7 @@ export const completeAssetProcessing = internalMutation({
     summary: v.optional(v.string()),
     embedding: v.array(v.float64()),
     createDerivedMemory: v.optional(v.boolean()),
+    keepUpdatedAt: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const asset = await ctx.db.get(args.assetId);
@@ -950,7 +951,7 @@ export const completeAssetProcessing = internalMutation({
       embedded: true,
       status: "ready",
       processedAt: now,
-      updatedAt: now,
+      updatedAt: args.keepUpdatedAt ? asset.updatedAt : now,
       processingError: undefined,
     };
 
@@ -1019,9 +1020,10 @@ export const processAssetText = internalAction({
     transcript: v.optional(v.string()),
     summary: v.optional(v.string()),
     createDerivedMemory: v.optional(v.boolean()),
+    keepUpdatedAt: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<any> => {
-    const started: any = await ctx.runMutation(internal.crystal.assets.markAssetProcessing, { assetId: args.assetId });
+    const started: any = await ctx.runMutation(internal.crystal.assets.markAssetProcessing, { assetId: args.assetId, keepUpdatedAt: args.keepUpdatedAt });
     if (!started.ok) return started;
     const asset = started.asset;
     const embedding = await embedAssetDoc({
@@ -1043,6 +1045,7 @@ export const processAssetText = internalAction({
       await ctx.runMutation(internal.crystal.assets.failAssetProcessing, {
         assetId: args.assetId,
         error: "embedding_unavailable",
+        keepUpdatedAt: args.keepUpdatedAt,
       });
       return { ok: false, reason: "embedding_unavailable" as const };
     }

@@ -65,8 +65,8 @@ export type RerankFallbackReason =
  * status, the reply length, and allow-listed finish_reason and provider names. No reply text and no upstream free text.
  */
 export type RerankTrace = {
-  /** The request whose answer was used: the first, the hedge, or none when the deadline passed before either was sent. */
-  leg: "first" | "hedge" | "none";
+  /** The request whose answer was used: the first, the hedge, the retry, or none when the deadline passed before either was sent. */
+  leg: "first" | "hedge" | "retry" | "none";
   /** An allow-listed HTTP status (0 when nothing answered), otherwise "other": a payload error code is upstream data. */
   status: number | "other";
   statusClass: "2xx" | "4xx" | "5xx" | "none";
@@ -76,13 +76,13 @@ export type RerankTrace = {
   /** An allow-listed upstream provider name, otherwise "other". */
   provider: string;
   /** Requests that answered HTTP 200 with an empty or blank reply, in the order they answered. */
-  emptyLegs?: Array<"first" | "hedge">;
+  emptyLegs?: Array<"first" | "hedge" | "retry">;
 };
 
 /** The model's raw reply to the rerank prompt, or why there is none; `trace` is set when a request was made. */
 export type RerankReply =
-  | { ok: true; content: string; trace?: RerankTrace }
-  | { ok: false; reason: Exclude<RerankFallbackReason, "invalid_response">; trace?: RerankTrace };
+  | { ok: true; content: string; trace?: RerankTrace; retry?: import("./rerankPort").RerankRetry }
+  | { ok: false; reason: Exclude<RerankFallbackReason, "invalid_response">; trace?: RerankTrace; retry?: import("./rerankPort").RerankRetry };
 
 /** The rerank stage when it ran. Counts and the model id only, never memory text. */
 export type RerankDiagnostics = {
@@ -231,7 +231,7 @@ export type RecallPorts = {
    */
   embed: (text: string, accounting?: { debitsRecall: boolean }) => Promise<number[] | null>;
   /** Set only when RECALL_RERANK_MODEL names a model: sends the rerank prompt to it. */
-  rerank?: { model: string; complete: (prompt: string) => Promise<RerankReply> };
+  rerank?: { model: string; complete: (prompt: string, candidates: number) => Promise<RerankReply> };
   getTier: () => Promise<UserTier>;
   getIdentity: () => Promise<{ userId: string; email: string | null; name: string | null }>;
   getPersonMemoryCandidates?: (args: { userId: string; limit: number }) => Promise<{

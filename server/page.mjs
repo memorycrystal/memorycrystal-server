@@ -8,8 +8,15 @@ section{background:#111C28;border:1px solid rgba(124,178,219,.12);padding:20px;m
 pre{background:#1A3042;border:1px solid rgba(124,178,219,.2);padding:12px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 code{font:14px/1.5 ui-monospace,monospace;color:#E8F0F8}a{color:#4CC1E9}`;
 
-export function renderPage({ ready, publicDomain }) {
-  const origin = publicDomain ? `https://${publicDomain}` : "https://YOUR-DOMAIN"; // validated in config.mjs, never the request's Host
+const EXTRACTION = {
+  off: "Off. Set <code>OPENROUTER_API_KEY</code> to have the server write memories from saved conversations. Their text is then sent to OpenRouter.",
+  on: "On. Saved conversations are sent to OpenRouter, which writes memories from them.",
+  failing: "Failing. Saving, recall and search still work.",
+};
+const escape = (text) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+
+export function renderPage({ ready, publicOrigin, extraction = { state: "off", note: null } }) {
+  const origin = publicOrigin ?? "https://YOUR-DOMAIN"; // validated in config.mjs, never the request's Host
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${ready ? "" : '<meta http-equiv="refresh" content="5">'}<title>Memory Crystal</title><style>${STYLE}</style></head>
@@ -23,6 +30,7 @@ Authorization: Bearer YOUR_KEY</code></pre></section>
 <section><h2>Claude Code</h2><pre><code>printf 'Key: '; read -rs k; echo
 claude mcp add --transport http memory-crystal ${origin}/mcp --header "Authorization: Bearer $k"</code></pre>
 <p>The first line asks for the key without showing it, so it stays out of your shell history (bash and zsh). In PowerShell 7 on Windows, use <code>$k = Read-Host -MaskInput Key</code> instead.</p></section>
+<section><h2>Automatic memories</h2><p>${EXTRACTION[extraction.state]}${extraction.note ? ` Reason: ${escape(extraction.note)}.` : ""}</p></section>
 </main></body></html>
 `;
 }
